@@ -208,6 +208,11 @@
     %string-copy              ; 16 + 100 = 116
     %string-copy!             ; 16 + 101 = 117
     %string-fill!             ; 16 + 102 = 118
+
+    ;; framebuffer / input (bare-metal x86 target)
+    fill-rect!                ; 16 + 103 = 119
+    wait-frame                ; 16 + 104 = 120
+    key-down?                 ; 16 + 105 = 121
     ))
 
 (define (print-primitives)
@@ -275,6 +280,9 @@
          %string-copy
          %string-copy!
          %string-fill!
+         fill-rect!
+         wait-frame
+         key-down?
          ))
 
 (define (applicable-primitive? p)
@@ -714,3 +722,15 @@
 (define-primitive (%string-fill!)
   (lambda _
     (gen-error '%string-fill!)))
+
+(define-primitive (fill-rect!)
+  (lambda _
+    (gen-error 'fill-rect!)))
+
+(define-primitive (wait-frame)
+  (lambda _
+    (gen-error 'wait-frame)))
+
+(define-primitive (key-down?)
+  (lambda _
+    (gen-error 'key-down?)))
