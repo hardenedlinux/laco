@@ -50,6 +50,8 @@
      (app/k-func-set! expr (ea func))
      (app/k-args-set!
       expr
+      (if (null? args)
+       '()
       (cons
        ;; NOTE:
        ;; We call the continuation that added by CPS compiler the syn-kont, and the
@@ -60,7 +62,7 @@
               (when (lambda/k? e)
                 (tag-escape! e))
               (ea e))
-            (cdr args))))
+            (cdr args)))))
      expr)
     (($ lambda/k _ _ body)
      (when (lambda/k? body)
