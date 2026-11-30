@@ -41,6 +41,7 @@
     (output (single-char #\o) (value #t))
     (output-type (single-char #\t) (value #t))
     (version (single-char #\v) (value #f))
+    (tier (value #t))
     (verbose (value #f))))
 
 (define hidden-option-spec
@@ -100,6 +101,9 @@ Options:
                                    Default: <input-filename>.lef
   -t, [--output-type=type]       # Output specified stage result
                                    Values: ast, cps, lir, opt, sasm
+  --tier=kernel                  # Compile for the kernel tier: leave out
+                                   default definitions that use display or
+                                   device I/O
   -v, [--version]                # Show current version
 
   --help                         # Show this screen
@@ -271,6 +275,9 @@ Options:
      (else
       (parameterize ((output-file (->opt 'output))
                      (output-type (->opt 'output-type))
-                     (need-verbose? (->opt 'verbose)))
+                     (need-verbose? (->opt 'verbose))
+                     (target-tier (if (equal? (->opt 'tier) "kernel")
+                                      'kernel
+                                      'full)))
         (let ((filename (get-intput-name args)))
           (when filename (do-compile filename))))))))

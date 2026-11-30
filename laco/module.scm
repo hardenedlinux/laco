@@ -18,6 +18,7 @@
   #:use-module (laco utils)
   #:use-module (laco env)
   #:use-module (laco records)
+  #:use-module (ice-9 match)
   #:export (mod
             mod?
             mod-filename
@@ -26,7 +27,12 @@
             mod-env
 
             mod-is-empty?
-            read-as-mod))
+            read-as-mod
+            target-tier))
+
+;; Target tier: 'full (default) or 'kernel.  The kernel tier has no display or
+;; device I/O, so the default definitions that use them are left out.
+(define target-tier (make-parameter 'full))
 
 ;; NOTE: We call the compilation-unit a `module'.
 
@@ -96,6 +102,18 @@
       obj)
     ))
 
+;; Default definitions that need display or device I/O.
+(define *io-defaults* '(ble-reset! ble-enable! newline pk))
+
+(define (defaults-for-tier)
+  (if (eq? (target-tier) 'kernel)
+      (filter (lambda (d)
+                (match d
+                  (('define (name . _) . _) (not (memq name *io-defaults*)))
+                  (else #t)))
+              defaults)
+      defaults))
+
 ;; If mod-path is #f, then it's the main script
 (define* (read-as-mod filename #:optional (mod-path '()))
   (define (read-all-exprs)
@@ -107,6 +125,6 @@
           (close port)
           ;; TOD: Change `begin' to `module'
           ;; skip <eof>
-          `(begin ,@defaults ,@(reverse! ret)))
+          `(begin ,@(defaults-for-tier) ,@(reverse! ret)))
          (else (lp (cons e ret)))))))
   (make-mod filename mod-path (read-all-exprs) (new-env (string->symbol filename))))
