@@ -26,6 +26,10 @@
                           (get-result name)
                           (animula-run name))))
 
+;; `make check' runs this file directly: install the default runner (the
+;; automake test driver used to provide one) and exit non-zero on failure.
+(test-begin "laco")
+
 (check "Rational 1" "rational-1")
 (check "Fibonacci Sequence" "fibonacci")
 (check "Factorial" "factorial")
@@ -95,3 +99,7 @@
 (check "Hygienic ellipsis independence" "hygiene-ellipsis-independence")
 (check "Hygienic let-syntax global helper" "hygiene-let-syntax-global")
 (check "Hygienic control integration" "hygiene-integration-control")
+
+(let ((failed (test-runner-fail-count (test-runner-current))))
+  (test-end "laco")
+  (exit (if (zero? failed) 0 1)))
