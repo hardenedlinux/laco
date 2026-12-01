@@ -1,0 +1,50 @@
+#!/bin/sh
+# Derive a version from a release tarball marker or the Git history.
+# Compatible in purpose with the git-version-gen helper used by GNU projects.
+
+set -u
+
+if test "$#" -ne 1; then
+    echo "Usage: $0 .tarball-version" >&2
+    exit 1
+fi
+
+version_file=$1
+version=
+from_git=no
+
+if test -f "$version_file"; then
+    version=$(sed -n '1p' "$version_file")
+    case "$version" in
+        [0-9]* ) ;;
+        * ) version= ;;
+    esac
+fi
+
+if test -z "$version" && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    tag=$(git describe --abbrev=4 --match='v[0-9]*' HEAD 2>/dev/null || true)
+    if test -n "$tag"; then
+        version=$(printf '%s\n' "$tag" | sed -e 's/^v//' -e 's/-/./' -e 's/-g/-/')
+        from_git=yes
+    fi
+fi
+
+if test -z "$version"; then
+    version=$(sed -n 's/^LACO_EFFECTIVE_VERSION=//p' .LACO-VERSION 2>/dev/null | sed -n '1p' | tr -d "'\"")
+fi
+
+if test -z "$version"; then
+    version=UNKNOWN
+fi
+
+if test "$from_git" = yes; then
+    git update-index --refresh >/dev/null 2>&1 || true
+    if ! git diff-index --quiet HEAD -- 2>/dev/null; then
+        case "$version" in
+            *-dirty) ;;
+            *) version="$version-dirty" ;;
+        esac
+    fi
+fi
+
+printf '%s' "$version"

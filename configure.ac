@@ -1,35 +1,71 @@
 dnl -*- Autoconf -*-
 
-AC_INIT(laco, 0.5)
-AC_SUBST(HVERSION, "\"0.5\"")
-AC_SUBST(AUTHOR, "\"Mu Lei known as NalaGinrut\"")
-AC_SUBST(COPYRIGHT, "'(2025)")
-AC_SUBST(LICENSE, gpl3+)
-AC_CONFIG_SRCDIR(laco.scm)
+dnl Laco uses plain Autoconf and GNU make.  No Automake, Hall, or Guix.
+AC_PREREQ([2.69])
+AC_INIT([laco],
+m4_esyscmd([build-aux/git-version-gen .tarball-version]),
+[https://github.com/hardenedlinux/laco/issues])
+AC_CONFIG_SRCDIR([laco])
 AC_CONFIG_AUX_DIR([build-aux])
-AM_INIT_AUTOMAKE([gnu silent-rules subdir-objects  color-tests parallel-tests -Woverride -Wno-portability])
-AM_SILENT_RULES([yes])
 
-AC_CONFIG_FILES([Makefile])
-AC_CONFIG_FILES([pre-inst-env], [chmod +x pre-inst-env])
-AC_CONFIG_FILES([scripts/laco],[chmod +x scripts/laco])
-dnl Search for 'guile' and 'guild'.  This macro defines
-dnl 'GUILE_EFFECTIVE_VERSION'.
-GUILE_PKG([3.0])
-GUILE_PROGS(3.0)
-GUILE_FLAGS
-GUILE_SITE_DIR
-if test "x$GUILD" = "x"; then
-   AC_MSG_ERROR(['guild' binary not found; please check your guile-3.x installation.])
-fi
-
-dnl Hall auto-generated guile-module dependencies
+AC_PREFIX_DEFAULT([/usr/local])
+AC_PROG_INSTALL
 
 
-dnl Installation directories for .scm and .go files.
-guilemoduledir="${datarootdir}/guile/site/$GUILE_EFFECTIVE_VERSION"
-guileobjectdir="${libdir}/guile/$GUILE_EFFECTIVE_VERSION/site-ccache"
+AC_ARG_VAR([GUILE], [Guile interpreter])
+AC_ARG_VAR([GUILD], [Guile compiler])
+
+AC_PATH_PROG([GUILE], [guile])
+AC_PATH_PROG([GUILD], [guild])
+
+AS_IF([test -z "$GUILE"],
+      [AC_MSG_ERROR([Guile interpreter not found])])
+AS_IF([test -z "$GUILD"],
+      [AC_MSG_ERROR([guild compiler not found])])
+
+AC_MSG_CHECKING([whether Guile is usable])
+AS_IF(["$GUILE" -c '(exit 0)' >/dev/null 2>&1],
+      [AC_MSG_RESULT([yes])],
+      [AC_MSG_RESULT([no])
+       AC_MSG_ERROR([Guile cannot be executed])])
+
+AC_MSG_CHECKING([Guile site module directory])
+AC_ARG_WITH([guile-site-dir],
+  [AS_HELP_STRING([--with-guile-site-dir=DIR],
+                  [Guile Scheme module installation directory])],
+  [guilemoduledir="$withval"],
+  [guilemoduledir=`"$GUILE" -c '(display (%site-dir))' 2>/dev/null`])
+AS_IF([test -z "$guilemoduledir"],
+      [AC_MSG_ERROR([cannot determine Guile site module directory])])
+AC_MSG_RESULT([$guilemoduledir])
+
+AC_MSG_CHECKING([Guile compiled cache directory])
+AC_ARG_WITH([guile-site-ccache-dir],
+  [AS_HELP_STRING([--with-guile-site-ccache-dir=DIR],
+                  [Guile compiled object installation directory])],
+  [guileobjectdir="$withval"],
+  [guileobjectdir=`"$GUILE" -c '(display (%site-ccache-dir))' 2>/dev/null`])
+AS_IF([test -z "$guileobjectdir"],
+      [AC_MSG_ERROR([cannot determine Guile compiled cache directory])])
+AC_MSG_RESULT([$guileobjectdir])
+
+. "$srcdir/.LACO-VERSION"
+LACO_VERSION="$PACKAGE_VERSION"
+
+AC_SUBST([GUILE])
+AC_SUBST([GUILD])
+AC_SUBST([LACO_VERSION])
+AC_SUBST([LACO_MAJOR_VERSION])
+AC_SUBST([LACO_MINOR_VERSION])
+AC_SUBST([LACO_MICRO_VERSION])
+AC_SUBST([LACO_EFFECTIVE_VERSION])
 AC_SUBST([guilemoduledir])
 AC_SUBST([guileobjectdir])
+
+AC_CONFIG_FILES([
+  Makefile
+  pre-inst-env
+  scripts/laco
+], [chmod +x pre-inst-env scripts/laco])
 
 AC_OUTPUT
