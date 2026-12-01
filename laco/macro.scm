@@ -166,7 +166,7 @@
      ((vector? p)
       (fold (lambda (e t) (walk e depth t))
             table (vector->list p)))
-     ((list? p)
+     ((pair? p) ; proper or improper; the loop handles a dotted tail
       (let lp ((ps p) (pending #f) (tbl table))
         (cond
          ((null? ps)
@@ -185,8 +185,6 @@
              (else
               (let ((tbl2 (if pending (walk pending depth tbl) tbl)))
                 (lp (cdr ps) e tbl2)))))))))
-     ((pair? p)
-      (walk (cdr p) depth (walk (car p) depth table)))
      (else table)))
   (walk pat 0 '()))
 
@@ -262,18 +260,34 @@
    ((list? pat)
     (let ((elems (compile-pattern-seq pat)))
       (match-seq elems expr '())))
-   ((strict-pair? pat)
-    ;; Simple dotted pattern without ellipsis: (car . cdr)
-    (if (and (strict-pair? expr)
-             (not (list? (car pat)))
-             (not (list? (cdr pat)))
-             (not (member (current-ellipsis)
-                          (cons (car pat) (list (cdr pat))))))
-        (let ((car-m (match-one-pattern (car pat) (car expr)))
-              (cdr-m (match-one-pattern (cdr pat) (cdr expr))))
-          (and car-m cdr-m
-               (merge-bindings car-m cdr-m)))
-        #f))
+   ((pair? pat)
+    ;; Improper pattern (p ... . tail), possibly with an ellipsis: the
+    ;; elements of the input's pair chain are matched against the proper
+    ;; part, its final cdr against tail (R7RS 4.3.2).
+    (let split ((p pat) (heads '()))
+      (if (pair? p)
+          (split (cdr p) (cons (car p) heads))
+          (let ((ps (reverse heads)) (tail p))
+            (let walk ((e expr) (elems '()))
+              (if (pair? e)
+                  (walk (cdr e) (cons (car e) elems))
+                  (let* ((elems (reverse elems))
+                         (seq (compile-pattern-seq ps))
+                         (nfixed (count (lambda (x) (eq? (car x) 'normal)) seq))
+                         (has-repeat? (any (lambda (x) (eq? (car x) 'repeat)) seq)))
+                    ;; without an ellipsis exactly the fixed elements are
+                    ;; taken, the rest of the chain goes to the tail
+                    (if has-repeat?
+                        (let ((m (match-seq seq elems '()))
+                              (t (match-one-pattern tail e)))
+                          (and m t (merge-bindings m t)))
+                        (and (>= (length elems) nfixed)
+                             (let ((m (match-seq seq (list-head elems nfixed) '()))
+                                   (t (match-one-pattern
+                                       tail
+                                       (let drop ((x expr) (n nfixed))
+                                         (if (= n 0) x (drop (cdr x) (- n 1)))))))
+                               (and m t (merge-bindings m t))))))))))))
    (else #f)))
 
 (define (merge-bindings b1 b2)
@@ -288,11 +302,22 @@
            ((equal? (cdr old) (cdr cell)) (loop (cdr b)))
            (else #f))))))
 
+(define (pattern-vars pat)
+  ;; the pattern variables of a (sub)pattern
+  (cond
+   ((or (eq? pat '_) (eq? pat (current-ellipsis))) '())
+   ((symbol? pat) (if (memq pat (current-literals)) '() (list pat)))
+   ((pair? pat) (append (pattern-vars (car pat)) (pattern-vars (cdr pat))))
+   ((vector? pat) (pattern-vars (vector->list pat)))
+   (else '())))
+
 (define (match-seq elems exprs env)
   (cond
    ((null? elems)
     (and (null? exprs) env))
-   ((not (pair? exprs)) #f)
+   ;; a repetition may match zero elements, also at the end of the input
+   ((and (not (pair? exprs)) (not (eq? (car (car elems)) 'repeat))) #f)
+   ((not (or (pair? exprs) (null? exprs))) #f)
    (else
     (let* ((e (car elems))
            (kind (car e))
@@ -330,7 +355,12 @@
                                     rest
                                     (merge-bindings
                                      env
-                                     (collect-repeat-bindings repeated)))
+                                     (if (null? repeated)
+                                         ;; zero repetitions: every variable
+                                         ;; of the pattern is bound to ()
+                                         (map (lambda (v) (cons v '()))
+                                              (pattern-vars pat))
+                                         (collect-repeat-bindings repeated))))
                          (lambda (result) result)))
                    => identity)
                   (else (try (- k 1))))))))
@@ -391,15 +421,24 @@
         (let-values (((fresh new-e) (rename-one (car olds) e)))
           (loop (cdr olds) new-e (cons fresh news))))))
 
+(define (template-value? x)
+  (and (pair? x) (eq? (car x) '%%laco-template-value)))
+
+;; Binders introduced by the template itself.  Formals that came from the
+;; macro use (%%laco-template-value ...) are the user's own names and are
+;; not renamed.
 (define (extract-lambda-binders formals)
   (cond
+   ((null? formals) '())
+   ((template-value? formals) '())
    ((symbol? formals) (list formals))
    ((pair? formals)
     (let lp ((x formals) (acc '()))
       (cond
        ((null? x) (reverse acc))
        ((symbol? x) (reverse (cons x acc))) ; dotted rest arg
-       ((pair? x) (lp (cdr x) (cons (car x) acc)))
+       ((pair? x)
+        (lp (cdr x) (if (template-value? (car x)) acc (cons (car x) acc))))
        (else (throw 'laco-error 'extract-lambda-binders
                     "malformed lambda formals" formals)))))
    (else (throw 'laco-error 'extract-lambda-binders

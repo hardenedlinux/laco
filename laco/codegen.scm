@@ -38,6 +38,13 @@
        (lp (cdr next) (cons (bindings-index env id) ret)))
       (else (lp cdr next) ret))))
 
+;; (upper-local label k): local k of closure `label', whose captured values
+;; come first in its frame (see closure-capture-fv)
+(define (resolve-offset off)
+  (match off
+    (('upper-local label k) (+ k (length (get-ordered-frees label))))
+    (else off)))
+
 (define (gen-closure-frame closure-label)
   ;; 1. If the value is integer, then it means the free-var was converted to local
   ;;    in fv-lifting, so we just ignore it.
@@ -50,7 +57,10 @@
         ;; NOTE: Since the offset will add the size of the captures, so we have to
         ;;       use the fixed-offset here.
         ;;(pk "capture free" label name fixed-offset)
-        (make-insr-free '() label name 'push fixed-offset #t))
+        (make-insr-free '() label name 'push (resolve-offset fixed-offset) #t))
+       ((_ ($ insr-local _ name _ offset keep?) _)
+        ;; copied from the creating closure's own environment
+        (make-insr-local '() name 'push (if (list? offset) (car offset) offset) #t))
        (else (throw 'laco-error gen-closure-frame "Invalid item `~a'!" x))))
    (get-ordered-frees closure-label)))
 
@@ -123,7 +133,10 @@
     (($ bytevector-object _ bv)
      (emit-bytevector-object bv))
     (($ proc-object _ proc arity entry)
-     (emit-proc-object proc arity (lambda-has-vargs? (string->symbol proc)) entry))
+     (emit-proc-object proc arity
+                       (or (lambda-has-vargs? (string->symbol proc))
+                           (lambda-rest-ref entry))
+                       entry))
     (($ prim-object _ p)
      (emit-prim-object p))
     (($ insr-label _ proc label insrs)
@@ -146,7 +159,7 @@
        (($ insr-local _ name _ offset _)
         (emit-local-assign name offset))
        (($ insr-free _ label name _ offset _)
-        (emit-free-assign label name offset))
+        (emit-free-assign label name (resolve-offset offset)))
        (($ insr-global _ name)
         (emit-global-assign name))
        (else (throw 'laco-error emit-sasm
@@ -154,7 +167,7 @@
     (($ insr-local _ name mode offset keep?)
      (emit-local (symbol->string name) mode offset keep?))
     (($ insr-free _ label _ mode offset keep?)
-     (emit-free label mode offset keep?))
+     (emit-free label mode (resolve-offset offset) keep?))
     (($ insr-global _ name _)
      (emit-global name))
     (($ insr-global-call _ name _)
@@ -198,6 +211,13 @@
         (global-label-register! k label)
         (emit-integer-object 0)
         (queue-in! init-hook-seq (list k proc label exprs)))
+       ((? insr-global?)
+        ;; an alias of another global, e.g. (define reverse! reverse): it
+        ;; is copied when the program starts
+        (let ((label (new-label "global-alias-")))
+          (global-label-register! k label)
+          (emit-integer-object 0)
+          (queue-in! init-hook-seq (list k #f label (list v)))))
        (else (throw 'laco-error gen-sasm "BUG: Invalid global `~a'" v)))))
   (sasm-global-end)
 

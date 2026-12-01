@@ -150,11 +150,22 @@ Options:
      ;;       no any free-var will be eliminated in dead-function-elimination.
      (lambda (_ e)
        (for-each set-fv-in-globals! (map id-name (free-vars e)))))
-    (top-level-for-each
-     (lambda (f e)
-       (parameterize ((current-def f))
-         ;; Prevent unecessary lifting and inline for global functions
-         (top-level-set! f (do-optimize e))))))
+    ;; Optimize the globals that exist now, each once.  Lambda lifting adds
+    ;; globals while this runs; they were optimized as part of the function
+    ;; they came from, and iterating the table while it grows visited them
+    ;; or not depending on hash order (a second closure conversion of
+    ;; converted code then failed).
+    (let ((globals '()))
+      (top-level-for-each (lambda (f e) (set! globals (cons f globals))))
+      (for-each
+       (lambda (f)
+         (let ((e (top-level-ref f)))
+           (when e
+             (parameterize ((current-def f))
+               ;; Prevent unecessary lifting and inline for global functions
+               (top-level-set! f (do-optimize e))))))
+       (sort globals (lambda (a b) (string<? (symbol->string a)
+                                             (symbol->string b)))))))
   (do-optimize cexpr))
 
 (define (lir-optimize lexpr)
@@ -256,7 +267,11 @@ Options:
                  (let ((src (call-with-input-file filename get-string-all)))
                    (ai-check src key))
                  (exit -1)))
-           (else (apply throw e)))))))))
+           (else (apply throw e))))
+        (lambda e
+          ;; LACO_DEBUG: where the error was raised
+          (when (getenv "LACO_DEBUG")
+            (display-backtrace (make-stack #t) (current-error-port)))))))))
 
 (define (laco-compile args)
   (let ((options (if (null? args)

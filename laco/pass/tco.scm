@@ -67,7 +67,15 @@
                  (else (throw 'laco-error 'tco
                               "Invalid body pattern `~a'!"
                               (cps->expr (lambda/k-body expr))))))
-            (tail? (kont-eq? (cps-kont expr) k2)))
+            (tail? (or (kont-eq? (cps-kont expr) k2)
+                       ;; (lambda (k args ...) (f k ...)): f gets this
+                       ;; function's own continuation, so the call is in
+                       ;; tail position.  As a normal call its result was
+                       ;; dropped and the wrong value returned.
+                       (and (pair? args)
+                            (kont-eq? (cps-kont expr) (car args))
+                            (not (kont-eq? (car args) prim:return))
+                            (not (primitive? k2))))))
        ;; CASE: (lambda (k args ...) (k ...)) -> tail-call
        (when (and tail? (not (is-ptc? (cps->name e)))
                   ;; NOTE: tail-call must be the leaf node

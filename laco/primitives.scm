@@ -35,6 +35,7 @@
             define-primitive
             primitive->number
             print-primitives
+            *prim-table*
             applicable-primitive?
 
             special-form
@@ -138,7 +139,7 @@
     with-exception-handler ; 16 + 29
     raise ; 16 + 30
     raise-continuable ; 16 + 31
-    error ; 16 + 32
+    %error ; 16 + 32  (message irritants), raises
     error-object? ; 16 + 33
     error-object-message ; 16 + 34
     error-object-irritants ; 16 + 35
@@ -221,17 +222,18 @@
 ;; the base table and *helper-base* are reserved.
 (define *prim-table*
   (let* ((base *base-prim-table*)
-         (n (length base))
-         (reserved (map (lambda (i) (symbol-append 'reserved- (string->symbol
-                                                              (number->string i))))
-                        (iota (- *helper-base* n) n)))
-         (helpers (map cadr (sort *helper-primitives*
-                                  (lambda (a b) (< (car a) (car b)))))))
-    (unless (equal? (map car (sort *helper-primitives*
-                                   (lambda (a b) (< (car a) (car b)))))
-                    (iota (length helpers) *helper-base*))
-      (error "helper primitives must be numbered contiguously from" *helper-base*))
-    (append base reserved helpers)))
+         (numbered (append (map (lambda (h) (cons (car h) (cadr h)))
+                                *helper-primitives*)
+                           (map (lambda (p) (cons (car p) (cadr p)))
+                                *core-primitives*)))
+         (top (apply max (length base) (map (lambda (x) (+ 1 (car x))) numbered))))
+    (map (lambda (i)
+           (cond
+            ((< i (length base)) (list-ref base i))
+            ((assv i numbered) => cdr)
+            (else (symbol-append 'reserved- (string->symbol
+                                             (number->string i))))))
+         (iota top))))
 
 (define (print-primitives)
   (display "--------PRIMITIVES--------\n")
@@ -257,7 +259,7 @@
   '(halt return display restore usleep device-configure! gpio-set! gpio-toggle!
          get-board-id read-char read-string read-line i2c-read-byte! i2c-write-byte!
          spi-transceive! i2c-read-list! exact? inexact? i2c-read-bytevector! i2c-write-list!
-         with-exception-handler raise raise-continuable %make-bytevector bytevector-length
+         with-exception-handler raise raise-continuable %error %make-bytevector bytevector-length
          bytevector-u8-ref bytevector-u8-set! %bytevector-copy %bytevector-copy! bytevector-append
          i2c-write-bytevector! floor
          floor/
@@ -305,8 +307,19 @@
 
 (define (applicable-primitive? p)
   (not (or (memq (primitive-name p) *inapplicable-primitive*)
+           (assq-ref (map (lambda (h) (cons (cadr h) #t)) *core-primitives*)
+                     (primitive-name p))
            (assq-ref (map (lambda (h) (cons (cadr h) #t)) *helper-primitives*)
                      (primitive-name p)))))
+
+;; VM primitives numbered from 192 (R7RS support): side-effecting for the
+;; optimizer, never evaluated at compile time.
+(for-each
+ (lambda (p)
+   (match p
+     ((num name arity)
+      (new-primitive name arity #t (lambda _ (gen-error name))))))
+ *core-primitives*)
 
 ;; Helpers run only in the VM: register them as side-effecting primitives
 ;; that must never be evaluated at compile time.
@@ -332,7 +345,7 @@
     (gen-constant (apply + args))))
 
 (define-primitive (-)
-  (lambda (args)
+  (lambda args
     (gen-constant (apply - args))))
 
 (define-primitive (*)
@@ -509,13 +522,13 @@
   (lambda _
     (gen-error 'raise-continuable)))
 
-(define-primitive (error)
-  (lambda _
-    (gen-error 'error)))
+(define-primitive (%error :has-side-effect)
+  (lambda (message irritants)
+    (gen-error '%error)))
 
-(define-primitive (error-object)
+(define-primitive (error-object?)
   (lambda _
-    (gen-error 'raise-object)))
+    (gen-error 'error-object?)))
 
 (define-primitive (error-object-message)
   (lambda _

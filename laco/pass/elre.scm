@@ -58,7 +58,7 @@
 (define (fix! name) (hash-set! *fixed-table* name #t))
 
 (define (elre expr)
-  (match expr
+  (match (pack-rest-args expr)
     (($ seq/k _ (($ seq/k _ _)))
      ;; case-1: (begin (begin body ...)) -> (begin body ...)
      ;;
@@ -87,7 +87,8 @@
          (let ((ne (map elre (eliminate-non-tail-return exprs))))
            (seq/k-exprs-set! expr ne)
            expr)))))
-    (($ app/k ($ cps _ kont name _) ($ lambda/k ($ cps _ _ _ attr) args1 body) args2)
+    (($ app/k ($ cps _ kont name _) ($ lambda/k ($ cps _ _ _ attr) args1 body)
+        args2)
      ;; case-5: ((lambda params body) args) -> body[params/args]
      (=> failed!)
      (cond

@@ -37,8 +37,30 @@
   (cps-property-set! expr 'escape #t)
   expr)
 
+;; letfun-bound functions by variable name: passing the variable as an
+;; argument lets the function escape just like passing the lambda itself
+(define *letfuns* (make-parameter #f))
+
+(define (tag-escape-arg! e)
+  (cond
+   ((lambda/k? e) (tag-escape! e))
+   ((and (or (id? e) (lvar? e)) (*letfuns*))
+    (and=> (hash-ref (*letfuns*) (id-name e)) tag-escape!))))
+
 (define (ea expr)
   (match expr
+    (($ letfun/k ($ bind-special-form/k _ fname func body))
+     (when (and (*letfuns*) (lambda/k? func))
+       (hash-set! (*letfuns*) (id-name fname) func)
+       ;; A local function referring to variables of the enclosing frame
+       ;; becomes a closure: lambda-lifting does not turn free variables
+       ;; into parameters yet, and a lifted global function cannot reach
+       ;; the frame it was defined in.
+       (when (pair? (fix-fv (free-vars func #t)))
+         (tag-escape! func)))
+     (bind-special-form/k-value-set! expr (ea func))
+     (bind-special-form/k-body-set! expr (ea body))
+     expr)
     (($ seq/k _ exprs)
      (when (not exprs)
        (let ((tail (car (reverse exprs))))
@@ -59,8 +81,7 @@
        ;; The syn-kont is never an escaped-in closure, but could be an excape-out.
        (ea (car args))
        (map (lambda (e)
-              (when (lambda/k? e)
-                (tag-escape! e))
+              (tag-escape-arg! e)
               (ea e))
             (cdr args)))))
      expr)
@@ -83,4 +104,6 @@
      expr)
     (else expr)))
 
-(define-pass escape-analysis expr (ea expr))
+(define-pass escape-analysis expr
+  (parameterize ((*letfuns* (make-hash-table)))
+    (ea expr)))

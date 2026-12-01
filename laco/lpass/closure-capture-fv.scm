@@ -41,6 +41,42 @@
 (define current-closure (make-parameter #f))
 
 (define *closures* (make-hash-table))
+;; the closures enclosing the current point, innermost first
+(define closure-stack (make-parameter '()))
+
+;; The value of free variable `name' (bound in frame `label') as seen where
+;; closure `inner' is created, i.e. in its parent closure (if any).  A closure
+;; is created and may run after the frames above it have gone (a
+;; continuation called after a tail call reused its definer's frame), so it
+;; must not reach them through the static link: if the variable is not a
+;; local of the parent, the parent captures it too (and so on outwards), and
+;; the inner closure copies it from the parent's environment.
+(define (capture-source name label lexpr parents)
+  (match parents
+    (() lexpr)
+    ((parent . grand)
+     (let ((pc (hash-ref *closures* parent)))
+       (cond
+        ((not pc) lexpr)
+        ((string=? label parent) lexpr)     ; a local of the parent itself
+        ((not (hash-ref (insr-closure-frees pc) name)) lexpr)
+        (else
+         (unless (assq name (get-ordered-frees parent))
+           (ordered-frees-add!
+            parent
+            (list name
+                  (capture-source name label lexpr grand)
+                  ;; where the parent is created: a local of an enclosing
+                  ;; closure comes after that closure's captured values
+                  (if (and (pair? grand) (string=? label (car grand)))
+                      (list 'upper-local label (insr-free-offset lexpr))
+                      (insr-free-offset lexpr)))))
+         ;; the parent's environment slot of `name'
+         (make-insr-local '() name 'push
+                          (list (fvar->lvar-fixed-offset
+                                 name parent
+                                 (lambda (item) (eq? (car item) name))))
+                          #t)))))))
 
 ;; NOTE;
 ;; The offset of the closure captured variables start from (local 0),
@@ -72,7 +108,10 @@
       ((and (need-capture?) (not (hash-ref (current-frees) name)))
        (let ((fixed-offset (if (list? offset)
                                (car offset)
-                               (+ offset (hash-count (const #t) (current-frees))))))
+                               ;; captured values come first in the frame:
+                               ;; as many as the closure really captures
+                               (+ offset (length (get-ordered-frees
+                                                  (current-closure)))))))
          ;;(pk "frees" (hash-map->list cons (current-frees)))
          ;;(pk "fixed tag" (current-closure) name offset fixed-offset) (read)
          (insr-local-offset-set! lexpr fixed-offset)
@@ -81,6 +120,13 @@
        (when (list? offset)
          (insr-local-offset-set! lexpr (car offset)))
        lexpr)))
+    (($ pair-object _ _ value)
+     ;; pairs and vectors hold expressions like lists do
+     (pair-object-value-set! lexpr (map fix-local-offset value))
+     lexpr)
+    (($ vector-object _ _ value)
+     (vector-object-value-set! lexpr (map fix-local-offset value))
+     lexpr)
     (($ list-object _ _ value)
      (list-object-value-set! lexpr (map fix-local-offset value))
      lexpr)
@@ -89,12 +135,13 @@
 (define (ccfv lexpr)
   (match lexpr
     (($ insr-closure _ label _ frees body _)
+     (hash-set! *closures* label lexpr)
      (parameterize ((current-closure label)
                     (need-capture? #t)
-                    (current-frees frees))
+                    (current-frees frees)
+                    (closure-stack (cons label (closure-stack))))
        ;; (pk "closure" label)
        ;; (pk "frees" (map id-name (car (current-frees)))) (read)
-       (hash-set! *closures* label lexpr)
        (insr-closure-body-set! lexpr (map ccfv body)))
      lexpr)
     (($ insr-assign _ v e)
@@ -111,6 +158,13 @@
      (cond
       ((is-named-let? name)
        ;; NOTE: For recursive named-let, we have keep the recursive fname free-var.
+       ;; It stays a free-var access through the static link: when it is a
+       ;; local of a closure, that closure's captured values come first in
+       ;; its frame.
+       (let ((upper-closure (hash-ref *closures* label)))
+         (when (and upper-closure
+                    (not (hash-ref (insr-closure-frees upper-closure) name)))
+           (insr-free-offset-set! lexpr (list 'upper-local label offset))))
        lexpr)
       ((and (need-capture?) (hash-ref (current-frees) name))
        => (lambda (pattern)
@@ -119,16 +173,31 @@
                (let* ((captured-closures (is-captured-fv? (cons label name)))
                       (upper-closure (hash-ref *closures* label))
                       (fixed-free-offset
-                       (if (and upper-closure (member label captured-closures))
-                           (+ offset
-                              (hash-count (lambda (_ v) (eq? v 'used))
-                                          (insr-closure-frees upper-closure)))
-                           offset)))
+                       (cond
+                        ;; A local (parameter or let) of the upper closure:
+                        ;; in its frame the captured values come first, as
+                        ;; fix-local-offset assumes for the upper closure's
+                        ;; own references.
+                        ((and upper-closure
+                              (not (hash-ref (insr-closure-frees upper-closure)
+                                             name)))
+                         ;; resolved in codegen, when the upper closure's
+                         ;; captures are all known
+                         (list 'upper-local label offset))
+                        ((and upper-closure (member label captured-closures))
+                         (+ offset
+                            (hash-count (lambda (_ v) (eq? v 'used))
+                                        (insr-closure-frees upper-closure))))
+                        (else offset))))
                  ;; NOTE:
                  ;; Fill the fixed offset, now the used free-vars number is
                  ;; confirmed.
-                 (ordered-frees-add! (current-closure)
-                                     (list name lexpr fixed-free-offset))
+                 (ordered-frees-add!
+                  (current-closure)
+                  (list name
+                        (capture-source name label lexpr
+                                        (cdr (closure-stack)))
+                        fixed-free-offset))
 
                  ;; Convert free-var to local-var, count the fixed-offset by
                  ;; appearing order of the free-var.
@@ -148,6 +217,13 @@
               (else (throw 'laco-error 'closure-capture-fv
                            "Invalid pattern `~a' in ~a!" pattern name)))))
       (else lexpr)))
+    (($ pair-object _ _ value)
+     ;; pairs and vectors hold expressions like lists do
+     (pair-object-value-set! lexpr (map ccfv value))
+     lexpr)
+    (($ vector-object _ _ value)
+     (vector-object-value-set! lexpr (map ccfv value))
+     lexpr)
     (($ list-object _ _ value)
      (list-object-value-set! lexpr (map ccfv value))
      lexpr)

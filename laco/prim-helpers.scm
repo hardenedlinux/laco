@@ -3,7 +3,8 @@
 ;;; tools/gen-prim-table.scm.  Do not edit by hand.
 
 (define-module (laco prim-helpers)
-  #:export (*helper-abi* *helper-base* *helper-primitives*))
+  #:export (*helper-abi* *helper-base* *helper-primitives*
+            *core-primitives*))
 
 (define *helper-abi* 1)
 (define *helper-base* 128)
@@ -31,3 +32,21 @@
     (145 learn-snapshot! 0 () unspec)
     (146 learn-restore! 0 () unspec)
     (147 learn-reference-hash 0 () bytes32)))
+
+;; VM primitives numbered from 192 (R7RS support): (number name arity)
+(define *core-primitives*
+  '(
+    (192 set-car! 2)
+    (193 set-cdr! 2)
+    (194 make-vector 2)
+    (195 vector-ref 2)
+    (196 vector-set! 3)
+    (197 vector-length 1)
+    (198 vector? 1)
+    (199 %values 1)
+    (200 call-with-values 2)
+    (201 %guard 2)
+    (202 exact 1)
+    (203 inexact 1)
+    (204 char->integer 1)
+    (205 integer->char 1)))

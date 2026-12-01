@@ -58,6 +58,13 @@
                            (pass last)))
                      (else (fail!))))
                    (else (throw 'laco-error 'run-pass "Invalid pass: `~a'!" 'item)))))
+            ;; LACO_PASS_DUMP=<global name>: the CPS of that global after
+            ;; every pass, on stderr
+            (let ((want (getenv "LACO_PASS_DUMP")))
+              (when (and want (cps? e)
+                         (equal? want (format #f "~a" ((@ (laco cps) current-def)))))
+                (format (current-error-port) "~%==== after ~a~%" item)
+                (pretty-print (cps->expr e) (current-error-port))))
             ;; (pk "item"(object->string item))
             ;; (pretty-print
             ;;  (match e

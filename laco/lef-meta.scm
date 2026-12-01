@@ -19,9 +19,11 @@
 ;; The old Animula VM reads exactly header + body and ignores it.
 (define-module (laco lef-meta)
   #:use-module (ice-9 match)
+  #:use-module ((srfi srfi-1) #:select (append-map))
   #:use-module (rnrs bytevectors)
   #:export (learn-bytes
             set-learn-bytes!
+            rest-entry!
             extract-declarations
             gen-meta-trailer))
 
@@ -49,6 +51,13 @@
                "expects one exact integer: ~a" e))
        (else #t)))
    exprs))
+
+;; Closures with a rest parameter: entry offset -> index of the rest
+;; argument.  The closure instruction has no field for it, so the VM takes it
+;; from the metadata, (rest (offset index) ...).
+(define *rest-entries* (make-hash-table))
+(define (rest-entry! offset opt)
+  (hash-set! *rest-entries* offset opt))
 
 (define (atom str)
   (let ((bv (string->utf8 str)))
@@ -80,9 +89,17 @@
 
 ;; #f when there is nothing to declare
 (define (gen-meta-trailer)
-  (and (> (learn-bytes) 0)
-       (let* ((body (csexp `(lef-meta (version 1)
-                                      (learn-bytes ,(learn-bytes)))))
+  (and (or (> (learn-bytes) 0)
+           (> (hash-count (const #t) *rest-entries*) 0))
+       (let* ((rest (sort (hash-map->list list *rest-entries*)
+                          (lambda (a b) (< (car a) (car b)))))
+              (body (csexp `(lef-meta (version 1)
+                                      ,@(if (> (learn-bytes) 0)
+                                            `((learn-bytes ,(learn-bytes)))
+                                            '())
+                                      ,@(if (null? rest)
+                                            '()
+                                            `((rest ,@(append-map identity rest)))))))
               (len (make-bytevector 4)))
          (bytevector-u32-set! len 0 (bytevector-length body) 'big)
          (bytevector-append (string->utf8 "LEFM") len body))))

@@ -293,40 +293,88 @@
     ht))
 
 (define (count-real-args env)
-  (length
-   (filter-map
-    (lambda (v)
-      (not (string-contains (id->string v) "local-")))
-    (queue-slots (env-bindings env)))))
+  ;; parameters: the bindings that were not pushed as locals in the body
+  (count (lambda (v)
+           (not (or (pushed-local? v)
+                    (string-contains (id->string v) "local-"))))
+         (queue-slots (env-bindings env))))
+
+;; Does a CPS expression used as a statement leave a value on the stack?
+;; Assignments consume theirs; calls in tail position do not return here.
+(define (leaves-value? e)
+  (match e
+    ((? assign/k?) #f)
+    ((? seq/k?) (and (not (null? (seq/k-exprs e)))
+                     (leaves-value? (last (seq/k-exprs e)))))
+    (($ app/k _ f _) (not (or (is-tail-call? e) (is-proper-tail-recursion? e))))
+    ;; a statement `if' whose arms both leave a value (e.g. both are calls)
+    ;; leaves one value at the join; arms ending the activation leave none
+    (($ branch/k _ _ b1 b2) (and (leaves-value? b1) (leaves-value? b2)))
+    ((? closure/k?) #t)
+    ((? constant/k?) #t)
+    ;; the bound value is a local of the frame, the body leaves the value
+    ((or (? letfun/k?) (? letval/k?))
+     (leaves-value? (bind-special-form/k-body e)))
+    (else #f)))
+
+;; A branch that ends a function body: each arm returns by itself instead
+;; of jumping to a join point followed by the return.  The arms can leave
+;; different numbers of locals on the stack, and the VM verifier requires
+;; the same stack shape where control flow joins.
+(define (tail-return lexpr)
+  (match lexpr
+    (($ insr-label _ proc label (? tail-return-branch body))
+     (insr-label-body-set! lexpr (tail-return-branch body))
+     lexpr)
+    (($ insr-label _ proc label (? pair? body))
+     (let ((r (reverse body)))
+       (insr-label-body-set!
+        lexpr
+        (reverse (cons (tail-return (car r)) (cdr r)))))
+     lexpr)
+    (else lexpr)))
+
+(define (tail-return-branch body)
+  ;; (cnd fjump then jump else branch-end)
+  (match body
+    ((ce ($ insr-fjump _ fl) bt ($ insr-jump _ el) bf ($ insr-branch-end _ el2))
+     (list ce (make-insr-fjump '() fl) (tail-return bt)
+           (make-insr-pcall '() prim:restore #t)
+           (tail-return bf) (make-insr-branch-end '() el2)))
+    (else #f)))
 
 (define* (cps->lir expr #:key (cur-def #f) (mode 'push) (keep-ret-context? #t))
   (match expr
     (($ lambda/k ($ cps _ kont name attr) args body)
      (let ((env (closure-ref (id-name name)))
            (label (id->string name)))
+       (and=> (assoc-ref attr 'rest) (lambda (opt) (lambda-rest! label opt)))
        (when (not env)
          (throw 'laco-error cps->lir
                 "lambda/k: the closure label `~a' doesn't have an env!" label))
        (make-insr-proc
         '() cur-def label env (length args)
-        (list (cps->lir
+        (list (tail-return
+               (cps->lir
                body
                ;; If a lambda has closure-in-pcall flag, then it's a lifted lambda.
                ;; So we have to keep its return value on stack.
                ;; Please note that not all lifted-lambdas need to keep return value,
                ;; Only the lifted closure-in-pcall.
-               #:keep-ret-context? (assoc-ref attr 'closure-in-pcall))
+               #:keep-ret-context? (assoc-ref attr 'closure-in-pcall)))
               *proc-return*))))
     (($ closure/k ($ cps _ kont name attr) env body)
      (let* ((mode (if (is-escaped? expr) 'heap 'stack))
             (locals (env-bindings env))
             (frees (frees->lookup-table (queue-slots (env-frees env))))
             (arity (count-real-args env)))
+       (and=> (assoc-ref attr 'rest)
+              (lambda (opt) (lambda-rest! (id->string name) opt)))
        (make-insr-closure '()
                           (id->string name)
                           arity
                           frees
-                          (list (cps->lir body) *proc-return*)
+                          (list (tail-return (cps->lir body)) *proc-return*)
                           mode)))
     (($ branch/k ($ cps _ kont name attr) cnd b1 b2)
      (define (->b b)
@@ -352,7 +400,22 @@
     (($ collection/k ($ cps _ kont name attr) var type size value)
      (create-collection-object type size (map cps->lir value)))
     (($ seq/k ($ cps _ kont name attr) exprs)
-     (make-insr-label '() #f (id->string name) (map cps->lir exprs)))
+     ;; A statement's value is dropped, except the values that are locals of
+     ;; the frame (closure-conversion marks them keep-value): local offsets
+     ;; count only those, so a value left behind by a statement would shift
+     ;; every local pushed after it.
+     (let ((n (length exprs)))
+       (make-insr-label
+        '() #f (id->string name)
+        (append-map
+         (lambda (e i)
+           (let ((l (cps->lir e)))
+             (if (and (< i (- n 1))
+                      (not (object-property e 'keep-value))
+                      (leaves-value? e))
+                 (list l (make-insr-pcall '() prim:pop #t))
+                 (list l))))
+         exprs (iota n)))))
     (($ letfun/k ($ bind-special-form/k ($ cps _ kont name attr) fname fun body))
      ;; NOTE:
      ;; 1. For common function, after lambda-lifting, the function must be lifted to
@@ -361,7 +424,11 @@
      ;;    of the specific instruction of the VM.
      (let* ((label (id->string name))
             (cont (cps->lir body))
-            (insr (make-insr-label '() (id->string fname) label (cps->lir fun))))
+            (f (cps->lir fun))
+            ;; an escaping function is a closure: creating it pushes the
+            ;; closure, which becomes the local `fname'
+            (insr (make-insr-label '() (id->string fname) label
+                                   (if (list? f) f (list f)))))
        (cond
         ((insr? cont)
          (label-register! label (make-insr-label '() #f label (list insr cont))))

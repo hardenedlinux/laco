@@ -49,9 +49,22 @@
        ;; Count the fixed-offset to capture free-var, the closure to
        ;; which the free-var belongs should be considered to use to
        ;; fix the offset.
-       (when frees
+       ;; Only a variable that IS a captured free-var of that closure is
+       ;; marked.  A reference from an inner closure to a local (parameter)
+       ;; of the upper closure also carries the upper closure's label; adding
+       ;; it here made a capture entry that does not exist, which shifted the
+       ;; upper closure's local offsets and the inner closure's capture
+       ;; offsets (wrong values read at run time).
+       (when (and frees (hash-ref frees name))
          (hash-set! frees name 'used))
        lexpr))
+    (($ pair-object _ _ value)
+     ;; pairs and vectors hold expressions like lists do
+     (pair-object-value-set! lexpr (map ruc value))
+     lexpr)
+    (($ vector-object _ _ value)
+     (vector-object-value-set! lexpr (map ruc value))
+     lexpr)
     (($ list-object _ _ value)
      (list-object-value-set! lexpr (map ruc value))
      lexpr)

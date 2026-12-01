@@ -22,6 +22,7 @@
   #:use-module (ice-9 match)
   #:use-module (srfi srfi-1)
   #:export (cfs
+            pack-rest-args
             normalize/preserving
             beta-reduction/preserving))
 
@@ -73,12 +74,63 @@
 ;; NOTE: We also provide normalize function which substitute any kinds of let
 ;;       bindings for debugging.
 
+;; A lambda with a rest parameter (attr `rest' = index of the rest argument)
+;; applied directly to actual arguments: pack the arguments from that index
+;; into a list and drop the attribute, so the lambda takes a fixed number of
+;; arguments and beta-reduction sees one actual per formal.  Always valid,
+;; since the application is the lambda's only use.  Returns expr.
+(define (pack-rest-args expr)
+  (match expr
+    (($ app/k _ (? lambda/k? lam) actuals)
+     (let* ((attr (cps-attr lam))
+            (opt (assoc-ref attr 'rest)))
+       (when opt
+         (when (< (length actuals) opt)
+           (throw 'laco-error pack-rest-args
+                  "too few arguments for a lambda with a rest parameter: ~a"
+                  (map cps->expr actuals)))
+         (let ((rest (list-tail actuals opt)))
+           (cps-attr-set! lam (filter (lambda (a) (not (eq? (car a) 'rest)))
+                                      attr))
+           (app/k-args-set!
+            expr
+            (append (list-head actuals opt)
+                    (list (new-collection/k (new-id "#c-") 'list (length rest)
+                                            rest))))))
+       expr))
+    (else expr)))
+
 ;; capture free substitute
+(define cfs-uses (make-parameter #f)) ; (args . used-vector) of the current cfs
+
 (define (cfs expr args el)
+  ;; A replacement substituted at more than one place is cloned for the
+  ;; second and later places: later passes mutate nodes in place, and a node
+  ;; shared by two branches (e.g. a join continuation inlined into both arms
+  ;; of an `if') would see the edits made for the other branch.  The count
+  ;; is shared by the recursive calls of one substitution.
+  (if (and (cfs-uses) (eq? (car (cfs-uses)) args))
+      (cfs-walk expr args el)
+      (parameterize ((cfs-uses (cons args (make-vector (length el) #f))))
+        (cfs-walk expr args el))))
+
+(define (cfs-walk expr args el)
+  (define used (cdr (cfs-uses)))
   (define (substitute e)
     (cond
      ((list-index (lambda (x) (node-eq? x e)) args)
-      => (lambda (i) (list-ref el i)))
+      => (lambda (i)
+           (let ((r (list-ref el i)))
+             (cond
+              ((not (vector-ref used i))
+               (vector-set! used i #t)
+               r)
+              ((or (lambda/k? r) (app/k? r) (seq/k? r) (branch/k? r)
+                   (bind-special-form/k? r))
+               ;; new names for the variables bound inside the copy too:
+               ;; environments and frame slots are keyed by name
+               (clone-fresh r))
+              (else r)))))
      (else e)))
   (when (not (= (length args) (length el)))
     (throw 'laco-error cfs
@@ -145,7 +197,7 @@
   (any-effect-var? params))
 
 (define (beta-reduction expr)
-  (match expr
+  (match (pack-rest-args expr)
     (($ app/k _ ($ lambda/k _ params body) args)
      ;;(display "beta 0\n")
      (cond
@@ -188,7 +240,7 @@
     (else expr)))
 
 (define (beta-reduction/preserving expr)
-  (match expr
+  (match (pack-rest-args expr)
     (($ app/k _ ($ lambda/k _ params body) args)
      ;;(display "beta 0\n")
      (cond

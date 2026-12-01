@@ -31,6 +31,7 @@
             list-object?
             list-object-size
             list-object-value list-object-value-set!
+            pair-object-value-set! vector-object-value-set!
             make-list-object
 
             vector-object

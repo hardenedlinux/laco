@@ -37,6 +37,9 @@
 
             extend-env!
             bindings-index
+            current-branch-path
+            pushed-local?
+            local-removed!
             frees-index
             binding-exists?
             is-free-var?
@@ -54,6 +57,8 @@
 
             lambda-has-vargs!
             lambda-has-vargs?
+            lambda-rest!
+            lambda-rest-ref
 
             no-free-var?))
 
@@ -118,11 +123,46 @@
   (and (env? env)
        (slot-index (ref env) (lambda (x) (id-eq? x id)))))
 
+;; Locals pushed inside one arm of an `if' are never on the stack while the
+;; other arm runs (each arm ends the activation, CPS).  An environment is one
+;; flat list for the whole function, so a local's frame offset counts only
+;; the bindings pushed on the same path of branch arms or on an enclosing
+;; one.  current-branch-path is that path, innermost arm first; parameters
+;; (not pushed with env-local-push!) are on every path.
+(define current-branch-path (make-parameter '()))
+(define *binding-path* (make-hash-table)) ; id name -> branch path
+
+;; Locals whose binding was removed after closure conversion (a letfun
+;; function lifted to a global): they occupy no frame slot.
+(define *removed-locals* (make-hash-table))
+(define (local-removed! id)
+  (hash-set! *removed-locals* (id-name id) #t))
+(define (removed-local? id)
+  (and (id? id) (hash-ref *removed-locals* (id-name id))))
+
+(define (pushed-local? id)
+  ;; a local pushed in the body, not a parameter
+  (and (id? id) (hash-ref *binding-path* (id-name id)) #t))
+
+(define (binding-path id)
+  (if (id? id) (hash-ref *binding-path* (id-name id) '()) '()))
+
+(define (on-path? outer inner)
+  ;; outer is inner itself or one of its enclosing paths
+  (let lp ((p inner))
+    (or (equal? p outer)
+        (and (pair? p) (lp (cdr p))))))
+
 (define (bindings-index env k)
-  ;; (pk "env name" (env-name env))
-  ;; (pk "bindings" (map (lambda (x) ((if (id? x) id-name primitive-name) x)) (car (env-bindings env))) (id-name k))
-  ;; (read)
-  (id-index env env-bindings k))
+  (and (env? env)
+       (let ((kp (binding-path k)))
+         (let lp ((bs (queue-slots (env-bindings env))) (i 0))
+           (cond
+            ((null? bs) #f)
+            ((id-eq? (car bs) k) i)
+            ((removed-local? (car bs)) (lp (cdr bs) i))
+            ((on-path? (binding-path (car bs)) kp) (lp (cdr bs) (+ i 1)))
+            (else (lp (cdr bs) i)))))))
 
 (define (is-free-var? env k)
   ;;(pk "frees" (map (lambda (x) ((if (id? x) id-name primitive-name) x)) (car (env-frees env))) (id-name k))
@@ -151,6 +191,8 @@
 
 (define (env-local-push! env id)
   (let ((bindings (env-bindings env)))
+    (when (id? id)
+      (hash-set! *binding-path* (id-name id) (current-branch-path)))
     (cond
      (bindings (queue-in! bindings id))
      (else
@@ -181,6 +223,22 @@
   (hash-set! *lambda-table* sym val))
 (define (lambda-has-vargs? sym)
   (hash-ref *lambda-table* sym))
+
+;; Functions with a rest parameter, by entry label (without a leading `#'):
+;; label -> index of the rest parameter among the arguments (the continuation
+;; is argument 0).  The VM folds the arguments from that index into a list
+;; when the function is entered, so every call site, known or not, just
+;; passes all arguments.
+(define *lambda-rest* (make-hash-table))
+(define (label-key label)
+  (let ((s (if (symbol? label) (symbol->string label) label)))
+    (if (and (> (string-length s) 0) (char=? (string-ref s 0) #\#))
+        (substring s 1)
+        s)))
+(define (lambda-rest! label opt)
+  (hash-set! *lambda-rest* (label-key label) opt))
+(define (lambda-rest-ref label)
+  (hash-ref *lambda-rest* (label-key label)))
 
 (define (no-free-var? env)
   (queue-empty? (env-frees env)))

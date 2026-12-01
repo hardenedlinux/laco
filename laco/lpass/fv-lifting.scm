@@ -85,6 +85,13 @@
        (hash-set! *closures* name lexpr)
        (insr-closure-body-set! lexpr (map fvl body))
        lexpr))
+    (($ pair-object _ _ value)
+     ;; pairs and vectors hold expressions like lists do
+     (pair-object-value-set! lexpr (map fvl value))
+     lexpr)
+    (($ vector-object _ _ value)
+     (vector-object-value-set! lexpr (map fvl value))
+     lexpr)
     (($ list-object _ _ value)
      (list-object-value-set! lexpr (map fvl value))
      lexpr)

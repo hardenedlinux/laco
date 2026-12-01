@@ -151,6 +151,12 @@
     (match next
       (()
        (values (reverse defs) fixed-body))
+      ((('define ((? pair? inner) . args) body ...) rest ...)
+       ;; curried: (define ((f a) b) ...) => (define (f a) (lambda (b) ...))
+       (lp (cons `(define ,inner (lambda ,args ,@body)) rest) defs fixed-body))
+      ((('define (f . args) body ...) rest ...)
+       ;; function shorthand: (define (f . args) body ...)
+       (lp rest (cons (list f `(lambda ,args ,@body)) defs) fixed-body))
       ((('define v e) rest ...)
        (lp rest (cons (list v e) defs) fixed-body))
       ((('begin e ...) rest ...)
@@ -203,7 +209,7 @@
             ((null? local-defs)
              ;; No local definitions
              (match expr
-               (((or 'define 'define*) ((? symbol? var) args ...) body ...)
+               (((or 'define 'define*) ((? symbol? var) . args) body ...)
                 (if (null? body)
                     (throw 'laco-error parse-it
                            "No expressions in body in form `~a'" expr)
@@ -214,7 +220,7 @@
                       def)))
                (('define (? symbol? var) val)
                 (make-def (parse-it val #:body-begin? #t) var))
-               ((_ ((? symbol var) (? args-with-keys args)) body ...)
+               ((_ ((? symbol? var) (? args-with-keys args)) body ...)
                 (when (eq? head 'define)
                   (throw 'laco-error parse-it
                          "Source expression failed to match any pattern in form ~a"
@@ -225,22 +231,22 @@
             (else
              ;; extract local definitions
              (match expr
-               (((or 'define 'define*) ((? symbol? var) args ...) body ...)
+               (((or 'define 'define*) ((? symbol? var) . args) body ...)
                 (let ((parsed-body
                        (parse-it
                         `(,head
                           ,args
-                          ,@(let extract ((next-def local-defs))
-                              (match next-def
-                                (() real-body)
-                                (((or ('define (? symbol? v) ('lambda (args ...)) body ...)
-                                      ('define ((? symbol? v) args ...) body ...))
-                                  rest ...)
-                                 `((letrec ((,v (lambda (,@args) ,@body)))
-                                     ,@(extract (cdr next-def)))))
-                                (else
-                                 (throw 'laco-error parse-it
-                                        "Wrong local define syntax!" next-def)))))
+                          (letrec*
+                              ,(map (lambda (d)
+                                      (match d
+                                        (('define (? symbol? v) e) (list v e))
+                                        (('define ((? symbol? v) . args) body ...)
+                                         (list v `(lambda ,args ,@body)))
+                                        (else
+                                         (throw 'laco-error parse-it
+                                                "Wrong local define syntax!" d))))
+                                    local-defs)
+                            ,@real-body))
                         #:body-begin? #t)))
                   (make-def parsed-body var)))
                (else
@@ -285,15 +291,50 @@
           (parse-it `(if ,tst
                          (begin ,@rhs)
                          (cond ,@rest)))))))
+    (('when tst body ...)
+     (parse-it `(if ,tst (begin ,@body))))
+    (('unless tst body ...)
+     (parse-it `(if ,tst #f (begin ,@body))))
+    (('case key clauses ...)
+     ;; datums are compared with eqv? (a primitive), not memv
+     (let ((tmp (gensym "case.key-")))
+       (define (clause->cond c)
+         (match c
+           (('else '=> f) `(else (,f ,tmp)))
+           (('else e ...) `(else ,@e))
+           (((datums ...) '=> f)
+            `((or ,@(map (lambda (d) `(eqv? ,tmp (quote ,d))) datums)) (,f ,tmp)))
+           (((datums ...) e ...)
+            `((or ,@(map (lambda (d) `(eqv? ,tmp (quote ,d))) datums)) ,@e))
+           (else (throw 'laco-error parse-it "case: bad clause `~a'" c))))
+       (parse-it `(let ((,tmp ,key))
+                    (cond ,@(map clause->cond clauses)
+                          ,@(if (any (lambda (c) (eq? (car c) 'else)) clauses)
+                                '()
+                                '((else #f))))))))
+    (('do ((vars inits steps ...) ...) (tst res ...) body ...)
+     (let ((loop (gensym "do.loop-")))
+       (parse-it
+        `(let ,loop ,(map list vars inits)
+           (if ,tst
+               (begin #f ,@res)
+               (begin ,@body
+                      (,loop ,@(map (lambda (v s) (if (null? s) v (car s)))
+                                    vars steps))))))))
     (('lambda pattern body ...)
      (let-values (((kvs fb) (extract-all-local-defs-from-let-body body)))
        (let* ((ids (extract-ids pattern))
-              (has-opt? (or (pair? pattern) (symbol? pattern))))
-         (make-closure (parse-it (if (null? kvs)
-                                     `(begin ,@fb)
-                                     `(letrec* ,kvs (begin ,@fb)))
-                                 #:pos 'closure-level #:body-begin? #t)
-                       ids '() '() (length ids) (current-def)))))
+              (clo (make-closure (parse-it (if (null? kvs)
+                                               `(begin ,@fb)
+                                               `(letrec* ,kvs (begin ,@fb)))
+                                           #:pos 'closure-level #:body-begin? #t)
+                                 ids '() '() (length ids) (current-def))))
+         ;; (lambda args ...) and (lambda (a b . c) ...): the last parameter
+         ;; takes the remaining arguments as a list, folded by the VM at run
+         ;; time (see closure-rest-arg?).
+         (when (or (symbol? pattern) (not (list? pattern)))
+           (set-object-property! clo 'rest-arg? #t))
+         clo)))
     (('lambda* pattern body body* ...)
      (let ((ids (extract-ids pattern)))
        (let-values (((keys opts) (extract-keys pattern)))
@@ -332,16 +373,13 @@
              (else (lp (cdr next) #f
                        (cons (parse-it (car next) #:body-begin? #f) ret))))))))))
     (((or 'letrec 'letrec*) ((ks vs) ...) body ...)
-     (letrec ((dispatch
-               (lambda (kk vv)
-                 (cond
-                  ((and (null? kk) (null? vv)) `(begin ,@body))
-                  (else
-                   `(let ((,(car kk) #f))
-                      ;; NOTE: make sure id is defined before val
-                      (set! ,(car kk) ,(car vv))
-                      ,(dispatch (cdr kk) (cdr vv))))))))
-       (parse-it (dispatch ks vs))))
+     ;; Bind every name first, then assign in order, so that the values can
+     ;; refer to each other (mutual recursion).
+     (parse-it
+      (fold-right (lambda (k p) `(let ((,k #f)) ,p))
+                  `(begin ,@(map (lambda (k v) `(set! ,k ,v)) ks vs)
+                          (let () ,@body))
+                  ks)))
     (('let ((ks vs) ...) body ...) ; common let
      ;; NOTE: All bindings become single binding here by our CPS design
      (let-values (((kvs fb) (extract-all-local-defs-from-let-body body)))
@@ -380,12 +418,21 @@
       (else
        (parse-it `(let ((cnd ,(car rest)))
                     (if cnd (and ,@(cdr rest)) #f))))))
+    (('quote (? template-wrapped? s))
+     ;; a macro argument inside quoted template data, e.g. 'expr in
+     ;; (syntax-rules () ((_ expr) (check 'expr expr))): the datum itself
+     (parse-it `(quote ,(strip-template-values s))))
     (('quote s)
+     ;; Quoted data is built from quoted parts, recursively: the elements of
+     ;; a quoted list are data too, not code.
      (match s
-       ((or (? string?) (? number?) (? symbol?) (? char?))
+       ((or (? string?) (? number?) (? symbol?) (? char?) (? boolean?)
+            (? bytevector?) (? keyword?))
         (gen-constant s))
-       ((? list?) (parse-it `(list ,@(map _quasiquote s))))
-       ((? pair?) (parse-it `(cons ,(_quasiquote (car s)) ,(_quasiquote (cdr s)))))
+       ((? list?) (parse-it `(list ,@(map (lambda (x) (list 'quote x)) s))))
+       ((? pair?) (parse-it `(cons (quote ,(car s)) (quote ,(cdr s)))))
+       ((? vector?)
+        (parse-it `(vector ,@(map (lambda (x) (list 'quote x)) (vector->list s)))))
        (else (throw 'laco-error parse-it "quote: haven't support `~a'!" s))))
     (('unquote k) (parse-it k))
     (('unquote-splicing s) `(unquote-splicing ,(parse-it s)))
@@ -396,7 +443,7 @@
     (('cons x y) (make-collection (map parse-it (list x y)) 'pair 2))
     (('list e ...) (make-collection (map parse-it e)
                                     'list (length e)))
-    (('vector e ...) (make-collection (map parse-it e) 'vector (vector-length e)))
+    (('vector e ...) (make-collection (map parse-it e) 'vector (length e)))
     ((? bytevector? e) (gen-constant e))
     (((? search-macro-def m) args ...)
      ;; is a macro expanding
@@ -425,6 +472,28 @@
      (throw 'laco-error parse-it
             "source expression failed to match any pattern in form `~a'"
             expr))))
+
+
+;; Macro expansion wraps substituted call-site values as
+;; (%%laco-template-value value); inside quoted data they stand for the
+;; datum itself.
+(define (template-wrapped? x)
+  (cond
+   ((pair? x) (or (eq? (car x) '%%laco-template-value)
+                  (template-wrapped? (car x))
+                  (template-wrapped? (cdr x))))
+   ((vector? x) (or-map template-wrapped? (vector->list x)))
+   (else #f)))
+
+(define (strip-template-values x)
+  (cond
+   ((and (pair? x) (eq? (car x) '%%laco-template-value)
+         (pair? (cdr x)) (null? (cddr x)))
+    (strip-template-values (cadr x)))
+   ((pair? x) (cons (strip-template-values (car x))
+                    (strip-template-values (cdr x))))
+   ((vector? x) (list->vector (map strip-template-values (vector->list x))))
+   (else x)))
 
 (define (parser expr)
   (parse-it expr #:body-begin? #t))

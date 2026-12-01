@@ -22,6 +22,7 @@
   #:use-module (laco pass)
   #:use-module (laco pass normalize)
   #:use-module (laco pass closure-conversion)
+  #:use-module (srfi srfi-1)
   #:use-module (ice-9 match))
 
 ;; NOTE: This pass must be after normalize and closure-conversion
@@ -46,32 +47,76 @@
     ))
 
 (define lift-name (make-parameter ""))
+;; #t while lifting inside the initial value of a global variable that is not
+;; itself a function, e.g. (define g (make-adder 1)): lambdas there are lifted
+;; to top-level functions, since a global initializer cannot hold a procedure
+;; body.
+(define global-init-expr? (make-parameter #f))
 (define inside-lifted-body? (make-parameter #f))
+
+(define (lift-letfun fname func body)
+  ;; func becomes a global function, fname refers to it
+  (let* ((nid (new-id (string-append "#lifted-lambda-" (id->string fname))))
+         (name (id-name nid))
+         (nstr (id->string nid)))
+    (parameterize ((lift-name nstr)
+                   (inside-lifted-body? #t))
+      (top-level-set! name (ll (cfs func (list fname) (list nid)))))
+    (set-fv-in-globals! name)
+    (lifted! name)
+    (local-removed! fname)
+    (ll (cfs body (list fname) (list (new-gvar nid))))))
 
 (define (ll expr)
   (match expr
     (($ letfun/k ($ bind-special-form/k _ fname func body))
      (cond
-      ((eq? (current-kont) 'global)
-       (bind-special-form/k-value-set! expr (ll func))
-       (bind-special-form/k-body-set! expr (ll body))
-       expr)
-      (else
-       (let* ((nid (new-id (string-append "#lifted-lambda-" (id->string fname))))
-              (name (id-name nid))
-              (nstr (id->string nid)))
-         (parameterize ((lift-name nstr)
-                        (inside-lifted-body? #t))
-           (top-level-set! name (ll (cfs func (list fname) (list nid)))))
-         (lifted! name)
-         (ll (cfs body (list fname) (list nid)))))))
-    (($ closure/k  ($ cps _ name _ attr) env body)
-     (let ((lifted-proc (new-lambda/k (env->args env) body #:attr attr)))
+      ((and (eq? (current-kont) 'global) (not (global-init-expr?)))
+       (let ((f (ll func)))
+         (cond
+          ((gvar? f)
+           ;; the function itself was lifted to a global: refer to it
+           ;; directly (a letfun cannot bind a global reference), and its
+           ;; variable no longer takes a frame slot
+           (local-removed! fname)
+           (ll (cfs body (list fname) (list f))))
+          ((lambda/k? f)
+           ;; a function without free variables nested in an expression
+           ;; (e.g. a primitive wrapper passed as an argument): it has no
+           ;; closure to become, so it is lifted to a global function
+           (lift-letfun fname f body))
+          (else
+           (bind-special-form/k-value-set! expr f)
+           (bind-special-form/k-body-set! expr (ll body))
+           expr))))
+      ((closure/k? func)
+       ;; an escaping function capturing its frame stays a closure, created
+       ;; where it is defined
+       (let ((f (ll func)))
+         (cond
+          ((gvar? f)
+           (local-removed! fname)
+           (ll (cfs body (list fname) (list f))))
+          (else
+           (bind-special-form/k-value-set! expr f)
+           (bind-special-form/k-body-set! expr (ll body))
+           expr))))
+      (else (lift-letfun fname func body))))
+    (($ closure/k  ($ cps _ name label attr) env body)
+     ;; parameters only: the locals pushed in the body are no arguments
+     ;; it keeps its name: closures created in its body refer to its
+     ;; frame by that name
+     (let ((lifted-proc (new-lambda/k (remove pushed-local? (env->args env))
+                                      body #:attr attr #:name label)))
        ;;(pk "args" (map id-name (env->args env)))
        ;;(pk "proc" (cps->expr lifted-proc))(read)
-       (eliminate-unused-free-vars! name (fix-fv (free-vars lifted-proc)) env)
+       (eliminate-unused-free-vars! (id-name label)
+                                    (fix-fv (free-vars lifted-proc)) env)
+       ;; NOTE: the closure is identified by its own name (`label'); its
+       ;; `kont' field is usually an anonymous id named #f, so registering
+       ;; that made every later closure look lifted.
        (cond
-        ((is-lifted? (id-name name))
+        ((is-lifted? (id-name label))
          (parameterize ((is-top? #f))
            (ll lifted-proc)))
         ((and (not (is-top?)) (no-free-var? env))
@@ -83,7 +128,7 @@
            (cps-property-remove! lifted-proc 'closure-lifted)
            (top-level-set! (id-name cname) lifted-proc)
            (set-fv-in-globals! (id-name cname))
-           (lifted! (id-name name))
+           (lifted! (id-name label))
            (new-gvar cname)))
         (else
          (parameterize ((is-top? #f))
@@ -128,9 +173,18 @@
     (($ assign/k _ v e)
      (assign/k-expr-set! expr (ll e))
      expr)
+    (($ collection/k _ _ _ _ value)
+     ;; elements are expressions too, e.g. (cons (apply f (map car ls)) ...)
+     (collection/k-value-set! expr (map ll value))
+     expr)
     (else expr)))
 
 ;; Lambda-lifting does two things:
 ;; 1. Lifting free variables to parameters
 ;; 2. Lifting functions to higher scoping as possible
-(define-pass lambda-lifting expr (var-conversion (ll expr)))
+(define-pass lambda-lifting expr
+  (var-conversion
+   (parameterize ((global-init-expr? (and (current-def)
+                                          (eq? (current-kont) 'global)
+                                          (not (lambda/k? expr)))))
+     (ll expr))))

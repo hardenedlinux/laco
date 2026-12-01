@@ -52,7 +52,12 @@
      (let ((v (bind-special-form/k-var expr))
            (e (bind-special-form/k-value expr))
            (body (bind-special-form/k-body expr)))
-       (binding-register! v e)
+       ;; Only continuations (letcont) are inlined or eliminated later,
+       ;; so a continuation passed as an operand has to be lifted to a real
+       ;; closure.  A function bound by letfun is a closure value already;
+       ;; lifting it would duplicate it (the letfun stays).
+       (when (letcont/k? expr)
+         (binding-register! v e))
        (init-binding-table e)
        (init-binding-table body)
        expr))
@@ -151,8 +156,13 @@
                              (cond
                               ((is-closure? e)
                                => (lambda (ee)
-                                    (cps-property-set! ee 'closure-lifted #t)
-                                    (new-letcont/k v ee p #:kont kont)))
+                                    ;; e is the name of a closure bound
+                                    ;; elsewhere: that binding stays (other
+                                    ;; uses), so lift a copy, not the same
+                                    ;; nodes (later passes edit in place)
+                                    (let ((ee (if (and (id? e) (used-elsewhere? e)) (clone-fresh ee) ee)))
+                                      (cps-property-set! ee 'closure-lifted #t)
+                                      (new-letcont/k v ee p #:kont kont))))
                               (else p)))
                            (begin
                              (app/k-args-set! expr ev)
@@ -193,7 +203,18 @@
      expr)
     (else expr)))
 
+;; variable name -> number of appearances (binding included)
+(define *ref-count* (make-hash-table))
+(define (used-elsewhere? id)
+  ;; the binding plus more than one use
+  (> (hash-ref *ref-count* (id-name id) 0) 2))
+
 (define-pass closure-lifting expr
   (begin
     (init-binding-table expr)
+    (hash-clear! *ref-count*)
+    (for-each (lambda (v)
+                (hash-set! *ref-count* (id-name v)
+                           (+ 1 (hash-ref *ref-count* (id-name v) 0))))
+              (all-ref-vars expr))
     (cl expr)))

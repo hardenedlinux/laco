@@ -23,7 +23,9 @@
   #:use-module (laco records)
   #:use-module (srfi srfi-1)
   #:use-module (ice-9 match)
-  #:export (cps-list?
+  #:export (clone
+            clone-fresh
+            cps-list?
 
             current-env
             current-kont
@@ -299,7 +301,12 @@
      (let ((var (bind-special-form/k-var expr))
            (value (bind-special-form/k-value expr))
            (body (bind-special-form/k-body expr)))
-       (apply acc (map rec (list var value body)))))
+       (if (eq? op diff)
+           ;; free variables: the bound variable is not free in the body,
+           ;; nor in the value of a (recursive) letfun
+           (acc (if (letfun/k? expr) (op (rec value) (list var)) (rec value))
+                (op (rec body) (list var)))
+           (apply acc (map rec (list var value body))))))
     (else '())))
 
 (define (union . args) (apply lset-union id-eq? args))
@@ -457,13 +464,13 @@
                  (clone func) (map clone fargs)))
     (($ seq/k ($ cps _ kont _ attr) exprs)
      (make-seq/k (list kont new-name attr) (map clone exprs)))
-    (($ letcont/k ($ cps _ kont _ attr) var value body)
+    (($ letcont/k ($ bind-special-form/k ($ cps _ kont _ attr) var value body))
      (make-letcont/k (list kont new-name attr)
                      var (clone value) (clone body)))
-    (($ letfun/k ($ cps _ kont _ attr) var value body)
+    (($ letfun/k ($ bind-special-form/k ($ cps _ kont _ attr) var value body))
      (make-letfun/k (list kont new-name attr)
                     var (clone value) (clone body)))
-    (($ letval/k ($ cps _ kont _ attr) var value body)
+    (($ letval/k ($ bind-special-form/k ($ cps _ kont _ attr) var value body))
      (make-letval/k (list kont new-name attr)
                     var (clone value) (clone body)))
     (($ branch/k ($ cps _ kont _ attr) cnd b1 b2)
@@ -480,6 +487,56 @@
                         (map identity value)))
     (else expr)))
 
+;; A copy of expr with new nodes AND new names for every variable bound
+;; inside it (lambda parameters, letcont/letfun/letval variables), for when
+;; the copy lives next to the original: environments and several tables are
+;; keyed by variable name.  Mutated variables stay registered as effect
+;; variables under their new names.
+(define (clone-fresh expr)
+  (define m (make-hash-table))
+  (define (fresh! v)
+    (let ((n (new-id (string-append (symbol->string (id-orig v)) "-"))))
+      (hash-set! m (id-name v) n)
+      (when (is-effect-var? (id-name v))
+        (effect-var-register! (id-name n)))
+      n))
+  (define (ref v)
+    (if (id? v) (or (hash-ref m (id-name v)) v) v))
+  (define (w e)
+    (match e
+      (($ lambda/k ($ cps _ kont _ attr) fargs body)
+       (let* ((na (map fresh! fargs))
+              (k (ref kont)))
+         (make-lambda/k (list k (new-id "#kont-") attr) na (w body))))
+      (($ app/k ($ cps _ kont _ attr) func fargs)
+       (make-app/k (list (ref kont) (new-id "#kont-") attr)
+                   (w func) (map w fargs)))
+      (($ seq/k ($ cps _ kont _ attr) exprs)
+       (make-seq/k (list (ref kont) (new-id "#kont-") attr) (map w exprs)))
+      (($ letcont/k ($ bind-special-form/k ($ cps _ kont _ attr) var value body))
+       (let ((nv (fresh! var)))
+         (make-letcont/k (list (ref kont) (new-id "#kont-") attr)
+                         nv (w value) (w body))))
+      (($ letfun/k ($ bind-special-form/k ($ cps _ kont _ attr) var value body))
+       (let ((nv (fresh! var)))
+         (make-letfun/k (list (ref kont) (new-id "#kont-") attr)
+                        nv (w value) (w body))))
+      (($ letval/k ($ bind-special-form/k ($ cps _ kont _ attr) var value body))
+       (let ((nv (fresh! var)))
+         (make-letval/k (list (ref kont) (new-id "#kont-") attr)
+                        nv (w value) (w body))))
+      (($ branch/k ($ cps _ kont _ attr) cnd b1 b2)
+       (make-branch/k (list (ref kont) (new-id "#kont-") attr)
+                      (w cnd) (w b1) (w b2)))
+      (($ assign/k ($ cps _ kont _ attr) v e)
+       (make-assign/k (list (ref kont) (new-id "#kont-") attr) (ref v) (w e)))
+      (($ collection/k ($ cps _ kont _ attr) var type size value)
+       (make-collection/k (list (ref kont) (new-id "#kont-") attr)
+                          var type size (map w value)))
+      ((? id?) (ref e))
+      (else e)))
+  (w expr))
+
 (define* (comp-cps expr #:optional (cont prim:return))
   (match expr
     (($ closure ($ ast _ body) params _ _ _ sym)
@@ -487,9 +544,13 @@
      (let* ((fname (new-id "#func-"))
             (fk (new-id "#kont-"))
             (nv (map new-id params))
-            (attr (cond
-                   (sym => (lambda (nv) `((def . ,sym))))
-                   (else '())))
+            (attr (append
+                   (if sym `((def . ,sym)) '())
+                   ;; rest parameter: arguments from index (length params)
+                   ;; on (the continuation is argument 0) become a list
+                   (if (object-property expr 'rest-arg?)
+                       `((rest . ,(length params)))
+                       '())))
             (fun (new-lambda/k `(,fk ,@nv)
                                (alpha-renaming (ast->cps body fk) params nv)
                                #:name fk #:kont fk #:attr attr)))
@@ -543,9 +604,13 @@
      (let* ((fname (new-id "#func-"))
             (fk (new-id "#kont-"))
             (nv (map new-id params))
-            (attr (cond
-                   (sym => (lambda (nv) `((def . ,sym))))
-                   (else '())))
+            (attr (append
+                   (if sym `((def . ,sym)) '())
+                   ;; rest parameter: arguments from index (length params)
+                   ;; on (the continuation is argument 0) become a list
+                   (if (object-property expr 'rest-arg?)
+                       `((rest . ,(length params)))
+                       '())))
             (fun (new-lambda/k `(,fk ,@nv)
                                (alpha-renaming (ast->cps body fk) params nv)
                                #:name fk #:kont fk #:attr attr)))

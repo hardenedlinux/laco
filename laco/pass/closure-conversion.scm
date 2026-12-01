@@ -73,7 +73,8 @@
 
 (define *env-table* (make-hash-table))
 (define (env-ref name) (hash-ref *env-table* name 'global))
-(define (env-set! name e) (hash-set! *env-table* name e))
+(define (env-set! name e)
+  (hash-set! *env-table* name e))
 
 (define *rec-stack* (new-stack))
 (define (check-recursive fid)
@@ -83,6 +84,25 @@
     (stack-push! *rec-stack* fid)))
 
 (define is-named-let-scope? (make-parameter #f))
+
+;; v is referred to once in expr, and not inside a lambda
+(define (single-direct-ref? expr v)
+  (define name (id-name v))
+  (define count 0)
+  (define under-lambda? #f)
+  (let walk ((e (cps->expr expr)) (in-lambda? #f))
+    (cond
+     ((eq? e name)
+      (set! count (+ count 1))
+      (when in-lambda? (set! under-lambda? #t)))
+     ((pair? e)
+      (let ((l? (or in-lambda? (eq? (car e) 'lambda))))
+        (walk (car e) l?)
+        (walk (cdr e) l?)))))
+  (and (<= count 1) (not under-lambda?)))
+
+;; inside the body of a function (a frame of its own)
+(define in-function? (make-parameter #f))
 
 (define (lifted-closure? expr)
   (let ((name (cps->name-string expr)))
@@ -132,28 +152,37 @@
     (else #f)))
 
 (define* (cc expr #:optional (mode 'normal) #:key (finish? #f))
-  (match expr
+  (match (pack-rest-args expr)
     (($ app/k _ f (($ lambda/k ($ cps _ kont name attr) (k) body) args ...))
      (=> failed!)
      ;; Flatten args in application
-     (let* ((frees (fix-fv (free-vars expr #t)))
-            (env (new-env (id-name name) (list k) frees)))
-       (extend-env! (current-env) env)
-       (parameterize ((current-env env)
-                      (current-kont name))
-         (env-set! (id-name name) env)
-         (cond
-          ((assoc-ref attr 'binding)
+     ;; NOTE:
+     ;; (f (lambda (k) body) args)
+     ;; <==> body[k/(f restore args)]
+     (cond
+      ((not (assoc-ref attr 'binding)) (failed!))
+      ((not (toplevel? (current-env)))
+       ;; Inside a function: the value of (f restore args) replaces k and
+       ;; stays on the stack as an operand, the body belongs to the
+       ;; function's own frame.  It is converted in the function's
+       ;; environment: a separate one numbered its locals from 0, and k is
+       ;; no frame slot.
+       ;; f and args are converted once, as part of the body below
+       (let ((value (new-app/k f `(,prim:restore ,@args)
+                               #:attr '((keep-result? #t)))))
+         (cc (cfs body (list k) (list value)))))
+      (else
+       (let* ((frees (fix-fv (free-vars expr #t)))
+              (env (new-env (id-name name) (list k) frees)))
+         (extend-env! (current-env) env)
+         (parameterize ((current-env env)
+                        (current-kont name))
+           (env-set! (id-name name) env)
            ;;(clean-tail-call! expr)
            (env-local-push! (current-env) k)
-           ;; NOTE:
-           ;; (f (lambda (k) body) args)
-           ;; <==> body[k/(f restore args)]
-           (let ((value (new-app/k (cc f) (map cc `(,prim:restore ,@args))
+           (let ((value (new-app/k f `(,prim:restore ,@args)
                                    #:attr '((keep-result? #t)))))
-             #;(make-seq/k (list kont name attr) `(,value ,(cc body)))
-             (cc (cfs body (list k) (list value)))))
-          (else (failed!))))))
+             (cc (cfs body (list k) (list value)))))))))
     (($ lambda/k ($ cps _ kont name attr) args body)
      (let* ((frees (fix-fv (free-vars expr #t)))
             (env (new-env (id-name name) args frees))
@@ -161,6 +190,8 @@
        (extend-env! (current-env) env)
        (closure-set! (id-name name) env)
        (parameterize ((current-env env)
+                      (current-branch-path '()) ; a new frame
+                      (in-function? #t)
                       (current-kont name)
                       (current-def (or (has-renamed? def) def (current-def))))
          (env-set! (id-name name) env)
@@ -192,10 +223,16 @@
     ;;  (parameterize ((current-env env))
     ;;    (make-closure/k (list kont name attr) (current-env) (cc body))))
     (($ branch/k ($ cps _ kont name attr) cnd b1 b2)
-     (make-branch/k (list kont name attr)
-                    (cc cnd)
-                    (cc b1)
-                    (cc b2)))
+     (let* ((c (cc cnd))
+            (t (parameterize ((current-branch-path
+                               (cons (list (id-name name) 'then)
+                                     (current-branch-path))))
+                 (cc b1)))
+            (e (parameterize ((current-branch-path
+                               (cons (list (id-name name) 'else)
+                                     (current-branch-path))))
+                 (cc b2))))
+       (make-branch/k (list kont name attr) c t e)))
     (($ collection/k ($ cps _ kont name attr) var type size value)
      (let ((env (if (toplevel? (current-env))
                     (new-env (id-name name) '() (fix-fv (free-vars expr)))
@@ -204,7 +241,14 @@
                           var type size
                           (map cc value))))
     (($ seq/k ($ cps _ kont name attr) exprs)
-     (make-seq/k (list kont name attr) (map cc exprs)))
+     (let ((new (map cc exprs)))
+       ;; the first `keep-locals' values become locals of the frame: they
+       ;; stay on the stack (see the seq/k case of cps->lir)
+       (and=> (assoc-ref attr 'keep-locals)
+              (lambda (n)
+                (for-each (lambda (e) (set-object-property! e 'keep-value #t))
+                          (list-head new (min n (length new))))))
+       (make-seq/k (list kont name attr) new)))
     (($ letfun/k ($ bind-special-form/k ($ cps _ kont name attr) fname func body))
      (let ((env (if (toplevel? (current-env))
                     (new-env (id-name fname) '() (fix-fv (free-vars expr)))
@@ -263,14 +307,19 @@
          (($ letcont/k ($ bind-special-form/k _ (? lifted-closure? fname) func fbody))
           (=> failed!)
           (cond
-           ((not (toplevel? (current-env)))
+           ((and (in-function?) (not (toplevel? (current-env))))
             (env-local-push! (current-env) fname)
             (cc
              (make-seq/k
-              (list kont name attr)
+              (list kont name (acons 'keep-locals 1 attr))
               (list
                func
                fbody))))
+           ((lambda/k? func)
+            ;; At top level there is no frame to keep the closure in, and
+            ;; nothing to capture: the continuation is used as a function
+            ;; value in place (it is lifted to a global later).
+            (cc (cfs fbody (list fname) (list func))))
            (else (failed!))))
          (($ letcont/k ($ bind-special-form/k _ jname
                           ($ lambda/k _ (jargs) jbody)
@@ -332,7 +381,12 @@
                ;; macro's `tmp' turned its "frozen copy of the original
                ;; value" into a second live reference to a variable that the
                ;; very next statement had already reassigned.
-               ((and (or (id? arg) (app/k? arg))
+               ;; A call is substituted only where it is evaluated exactly
+               ;; as often as before: one reference, not inside a function
+               ;; (e.g. `(let ((v (make-vector 5))) ...)' must allocate one
+               ;; vector however often a closure in the body refers to v).
+               ((and (or (id? arg)
+                         (and (app/k? arg) (single-direct-ref? jbody jargs)))
                      (not (any-effect-var? (list jargs)))
                      (not (and (id? arg) (mutates-var? jbody arg))))
                 (cc (cfs jbody
@@ -402,6 +456,15 @@
                   ;; (format #t "RENAME:  ~a ------------------ ~a~%" def (id-name tmpvar))
                   ;; (read)
                   (set! def (after-rename def)))
+                ;; Already renamed: the same binding converted again, in a
+                ;; copy (e.g. the other arm of an `if').  This copy has its
+                ;; own local, and recursive references to it must be found
+                ;; as such (named-let), or they would be captured by value
+                ;; before the assignment below.
+                (when (and def (has-renamed? def)
+                           (not (eq? def (id-name tmpvar)))
+                           (not (eq? (after-rename def) (id-name tmpvar))))
+                  (set! def (id-name tmpvar)))
                 (parameterize ((current-def def))
                   ;; (pk "-------------------start---------------------")
                   ;; (pk "=============== current-def" (current-def))
@@ -414,7 +477,7 @@
                   (rec-register! def)
                   (cc
                    (make-seq/k
-                    (list kont name attr)
+                    (list kont name (acons 'keep-locals 1 attr))
                     (list
                      arg
                      (cfs jbody
@@ -442,31 +505,48 @@
                     var
                     (cc value)
                     (cc body)))
-    (($ app/k _ ($ lambda/k ($ cps _ kont name attr) args body) es)
+    (($ app/k _ ($ lambda/k ($ cps _ kont name attr) args body)
+        es)
      (cond
       ((null? args)
        (cc (make-seq/k (list kont name attr) (append es (list body)))))
-      ((is-effect-var? (id-name (car args)))
-       (let ((env (if (toplevel? (current-env))
-                      (new-env (id-name name) '() (fix-fv (free-vars body)))
-                      (current-env))))
-         (extend-env! (current-env) env)
+      ((or (is-effect-var? (id-name (car args)))
+           ;; ((lambda (x) body) e) with e a computation: evaluate e once
+           ;; into the local x.  Substituting e for x would evaluate it at
+           ;; every use and can put an expression in operator position,
+           ;; e.g. (let ((same? (car o))) (same? a b)).
+           (and (= 1 (length args)) (= 1 (length es))
+                (or (app/k? (car es)) (bind-special-form/k? (car es)))))
+       (let* ((new? (toplevel? (current-env)))
+              (env (if new?
+                       (new-env (id-name name) '() (fix-fv (free-vars body)))
+                       (current-env))))
+         (when new?
+           (extend-env! (current-env) env))
          (env-local-push! env (car args))
          (parameterize ((current-env env))
-           (cc (make-seq/k (list kont name (assoc-set! attr 'env env))
+           ;; 'env marks a scope of its own (a new frame); inside a function
+           ;; the same environment and frame continue
+           (cc (make-seq/k (list kont name (acons 'keep-locals (length es)
+                                                   (if new?
+                                                       (acons 'env env attr)
+                                                       attr)))
                            (append es (list body)))))))
       (else (cc (cfs body args es)))))
-    (($ app/k _ ($ lambda/k _ args ($ seq/k ($ cps _ kont name attr) exprs)) es)
+    (($ app/k _ ($ lambda/k _ args ($ seq/k ($ cps _ kont name attr) exprs))
+        es)
      (cond
       ((is-effect-var? (id-name (car args)))
        (let ((env (new-env (id-name name) '() (fix-fv (free-vars expr)))))
          (env-local-push! env (car args))
          (parameterize ((current-env env))
            (make-seq/k
-            (list kont name attr)
+            (list kont name (acons 'keep-locals 1 attr))
             ;; TODO: Seperate args and locals, and when we push locals,
             ;;       we have to fix the vm->sp.
-            `(,(new-local (car args) (cc (car es)))
+            `(,(let ((l (new-local (car args) (cc (car es)))))
+                 (set-object-property! l 'keep-value #t)
+                 l)
               ,@(map cc exprs))))))
       (else
        (cc (cfs (lambda/k-body (app/k-func expr)) args es)))))
@@ -525,7 +605,8 @@
                 (frees-index env id))
            values => (lambda (scope index)
                        (new-fvar id (env->name-string scope) index)))
-          (else (throw 'laco-error var-conversion
+          (else
+           (throw 'laco-error var-conversion
                        "Undefined local variable `~a'!" name))))
         (else (throw 'laco-error var-conversion
                      "Undefined global variable `~a' in `~a'!"
@@ -579,4 +660,10 @@
      expr)
     (else expr)))
 
-(define-pass closure-conversion expr (var-conversion (cc expr)))
+(define-pass closure-conversion expr
+  (let ((c (cc expr)))
+    (when (and (getenv "LACO_PASS_DUMP")
+               (equal? (getenv "LACO_PASS_DUMP") (format #f "~a" (current-def))))
+      (format (current-error-port) "~%==== cc (before var-conversion)~%")
+      ((@ (ice-9 pretty-print) pretty-print) (cps->expr c) (current-error-port)))
+    (var-conversion c)))

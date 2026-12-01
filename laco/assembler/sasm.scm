@@ -20,6 +20,8 @@
                                  bytevector-u32-set!
                                  bytevector-length))
   #:use-module (laco assembler encode)
+  #:use-module ((laco env) #:select (lambda-rest-ref))
+  #:use-module ((laco lef-meta) #:select (rest-entry!))
   #:use-module (laco utils)
   #:export (main-entry
             call-proc
@@ -213,6 +215,7 @@
   (let ((entry (label-ref entry-label)))
     (cond
      (entry
+      (and=> (lambda-rest-ref entry-label) (lambda (opt) (rest-entry! entry opt)))
       (closure-on-heap arity frame-size entry count?)
       #;
       (case mode                        ;

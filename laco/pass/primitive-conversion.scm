@@ -39,9 +39,10 @@
                          (list k args)
                          (new-app/k k (new-app/k prim:apply (list e args) #:kont k)
                                     #:kont k)
-                         #:kont k)
+                         #:kont k
+                         ;; arguments after the continuation become `args'
+                         #:attr '((rest . 1)))
                         (new-app/k prim:return fname))))
-        (lambda-has-vargs! (id-name fname) 1)
         new-expr))
      (else (pc e))))
   (match expr
@@ -55,7 +56,16 @@
      ;; 2. In CPS, the first arg k is the continuation, if the primitive appears
      ;;    in k-position, then we don't convert it to yet another nested CPS.
      (app/k-func-set! expr (pc f))
-     (app/k-args-set! expr (cons (pc k) (map convert args)))
+     ;; The first argument is a continuation, unless it is a primitive other
+     ;; than return/restore: then the application is a continuation applied
+     ;; to a value, e.g. (j equal?) for (let ((same? (if c (car o) equal?)))
+     ;; ...), and the primitive is a value like any other argument.
+     (app/k-args-set! expr (cons (if (and (primitive? k)
+                                          (not (memq (primitive-name k)
+                                                     '(return restore))))
+                                     (convert k)
+                                     (pc k))
+                                 (map convert args)))
      expr)
     (($ seq/k _ exprs)
      (seq/k-exprs-set! expr (map pc exprs))

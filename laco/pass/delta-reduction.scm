@@ -44,6 +44,14 @@
   '(number? symbol? keyword? procedure? primitive?
             boolean? char? integer? rational? real? complex?))
 
+;; Compile-time evaluation of type predicates on constants, with the same
+;; meaning as at run time.  procedure? and primitive? are never folded.
+(define *pred-impl*
+  `((number? . ,number?) (symbol? . ,symbol?) (keyword? . ,keyword?)
+    (boolean? . ,boolean?) (char? . ,char?) (integer? . ,integer?)
+    (rational? . ,(lambda (x) (and (real? x) (rational? x))))
+    (real? . ,real?) (complex? . ,complex?)))
+
 (define *collection-preds*
   '(null? list? vector? pair?))
 
@@ -90,8 +98,12 @@
        (cond
         ((and (every cps-integer? al) (is-prim:int->int? p))
          (new-constant/k (prim-apply p al)))
-        ((and (is-prim:pred? p) (every constant/k? al))
-         (new-constant/k (prim-apply p (map constant/k-value al))))
+        ((and (is-prim:pred? p) (= 1 (length al)) (constant/k? (car al))
+              (assq-ref *pred-impl* (primitive-name p)))
+         => (lambda (pred)
+              (new-constant/k
+               (gen-constant
+                (and (pred (constant-val (constant/k-value (car al)))) #t)))))
         ((and (is-prim:collection-pred? p)
               (or (collection/k? (car al)) (constant/k? (car al))))
          (when (not (= 1 (length al)))
