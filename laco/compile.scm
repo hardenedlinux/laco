@@ -17,6 +17,7 @@
 (define-module (laco compile)
   #:use-module (laco utils)
   #:use-module (laco module)
+  #:use-module (laco lef-meta)
   #:use-module (laco library)
   #:use-module (laco assignment)
   #:use-module (laco env)
@@ -251,6 +252,7 @@ Options:
     (error "File doens't exist!" filename))
   (when (file-exists? outfile)
     (delete-file outfile))
+  (reset-lef-meta!)
   (let ((mod (let ((exprs (read-exprs filename)))
                (if (uses-libraries? exprs)
                    (make-library-mod filename

@@ -52,6 +52,7 @@
   #:use-module (laco utils)
   #:use-module (laco macro)
   #:use-module (laco module)
+  #:use-module (laco lef-meta)
   #:use-module (laco primitives)
   #:use-module (ice-9 match)
   #:use-module (srfi srfi-1)
@@ -117,6 +118,7 @@
 
 (define *core-syntax*
   '(quote quasiquote unquote unquote-splicing lambda lambda* define define*
+          define-learn
           set! if cond case and or when unless let let* letrec letrec* begin
           do define-syntax let-syntax letrec-syntax syntax-rules else => _ ...
           cons list vector define-record-type))
@@ -571,7 +573,7 @@
                                  (macro-binding (binding-value b) env l2))))
                    names))
        `(let () ,@(rx-body body env l2))))
-    (((or 'define 'define* 'define-syntax 'define-record-type) . _)
+    (((or 'define 'define* 'define-learn 'define-syntax 'define-record-type) . _)
      (lib-error "definition in expression context: ~a" x))
     (((or 'cons 'list 'vector) . es) `(,k ,@(map r es)))
     (('syntax-rules . _) (lib-error "syntax-rules outside define-syntax"))
@@ -692,6 +694,19 @@
                            (macro-binding (parse-macro-spec spec identity) env '()))
                  (lp (cdr fs) out))
                 (else (lib-error "bad define-syntax ~a" f))))
+             ((and (pair? f) (eq? (keyword-of (car f) env '()) 'define-learn))
+              (match f
+                ((_ (? symbol? name) spec)
+                 (let ((old (env-ref env name)))
+                   (when (and old (eq? (binding-kind old) 'var)
+                              (eq? (binding-value old) (global-name tag name)))
+                     (lib-error "~a is defined twice" name)))
+                 (let ((idx (learn-declare! spec))
+                       (def-id (make-alias (core-binding 'define)))
+                       (ref-id (make-alias (core-binding '%learn-ref))))
+                   (env-set! env name (var-binding (global-name tag name)))
+                   (lp (cdr fs) (cons `(,def-id ,name (,ref-id ,idx)) out))))
+                (else (lib-error "bad define-learn ~a" f))))
              ((define-target f env '())
               => (lambda (n)
                    (let ((old (env-ref env (car n))))

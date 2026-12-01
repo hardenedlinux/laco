@@ -19,43 +19,107 @@
 ;; The old Animula VM reads exactly header + body and ignores it.
 (define-module (laco lef-meta)
   #:use-module (ice-9 match)
-  #:use-module ((srfi srfi-1) #:select (append-map))
+  #:use-module ((srfi srfi-1) #:select (append-map every))
   #:use-module (rnrs bytevectors)
-  #:export (learn-bytes
-            set-learn-bytes!
+  #:export (reset-lef-meta!
+            learn-declare!
+            learn-objects
             rest-entry!
             extract-declarations
             gen-meta-trailer))
 
-(define *learn-bytes* 0)
-(define (learn-bytes) *learn-bytes*)
-(define (set-learn-bytes! n) (set! *learn-bytes* n))
+(define *int32-min* -2147483648)
+(define *int32-max* 2147483647)
+(define *max-learn-objs* 256)
 
-;; Remove top-level declarations from the program and record them.
-;;   (declare-learn-bytes N)  size of the learning-state region, in bytes
-(define (extract-declarations exprs)
-  (filter
-   (lambda (e)
-     (match e
-       (('declare-learn-bytes (? exact-integer? n))
-        (when (or (<= n 0) (> n (* 16 1024 1024)))
-          (throw 'laco-error 'declare-learn-bytes
-                 "learn-bytes must be in 1 .. 16 MiB, got ~a" n))
-        (when (> (learn-bytes) 0)
-          (throw 'laco-error 'declare-learn-bytes
-                 "declare-learn-bytes appears more than once"))
-        (set-learn-bytes! n)
-        #f)
-       (('declare-learn-bytes . _)
-        (throw 'laco-error 'declare-learn-bytes
-               "expects one exact integer: ~a" e))
-       (else #t)))
-   exprs))
+;; Statically declared learning objects, stored in reverse order while
+;; collecting.  Each entry is a validated s-expression matching the VM's
+;; `(learn ...)' metadata format:
+;;   (ewma SHIFT)
+;;   (cms WIDTH-LOG2 DEPTH)
+;;   (hist (EDGE0 EDGE1 ...))
+;;   (lin N LR-Q16 MAX-STEP W-MIN W-MAX)
+(define *learn-objects* '())
+(define (learn-objects) (reverse *learn-objects*))
 
 ;; Closures with a rest parameter: entry offset -> index of the rest
 ;; argument.  The closure instruction has no field for it, so the VM takes it
-;; from the metadata, (rest (offset index) ...).
+;; from the metadata, (rest OFF IDX ...).
 (define *rest-entries* (make-hash-table))
+
+(define (reset-lef-meta!)
+  (set! *learn-objects* '())
+  (hash-clear! *rest-entries*))
+
+(define (int-in? x lo hi)
+  (and (exact-integer? x) (>= x lo) (<= x hi)))
+
+(define (strictly-ascending? xs)
+  (or (null? xs)
+      (null? (cdr xs))
+      (and (< (car xs) (cadr xs))
+           (strictly-ascending? (cdr xs)))))
+
+(define (validate-learn-spec spec)
+  (match spec
+    (('ewma shift)
+     (unless (int-in? shift 1 16)
+       (throw 'laco-error 'define-learn
+              "ewma shift must be in 1..16, got ~a" shift)))
+    (('cms width-log2 depth)
+     (unless (and (int-in? width-log2 1 24) (int-in? depth 1 4))
+       (throw 'laco-error 'define-learn
+              "cms expects width-log2 in 1..24 and depth in 1..4, got ~a" spec)))
+    (('hist (edges ...))
+     (let ((n (length edges)))
+       (unless (and (>= n 1) (<= n 4096)
+                    (every (lambda (e) (int-in? e *int32-min* *int32-max*)) edges)
+                    (strictly-ascending? edges))
+         (throw 'laco-error 'define-learn
+                "hist expects 1..4096 strictly ascending 32-bit integers, got ~a"
+                spec))))
+    (('lin n lr-q16 max-step w-min w-max)
+     (unless (and (int-in? n 1 65536)
+                  (int-in? lr-q16 0 *int32-max*)
+                  (int-in? max-step 0 *int32-max*)
+                  (int-in? w-min *int32-min* *int32-max*)
+                  (int-in? w-max *int32-min* *int32-max*)
+                  (<= w-min w-max))
+       (throw 'laco-error 'define-learn
+              "bad lin parameters: ~a" spec)))
+    (else
+     (throw 'laco-error 'define-learn
+            "unknown or malformed learning-object declaration: ~a" spec))))
+
+;; Validate `spec', record it for the `(learn ...)' trailer, and return its
+;; 0-based index (for `(%learn-ref idx)').
+(define (learn-declare! spec)
+  (validate-learn-spec spec)
+  (let ((idx (length *learn-objects*)))
+    (when (>= idx *max-learn-objs*)
+      (throw 'laco-error 'define-learn
+             "too many learning objects (max ~a)" *max-learn-objs*))
+    (set! *learn-objects* (cons spec *learn-objects*))
+    idx))
+
+;; Lower top-level declarations in legacy mode:
+;;   (define-learn NAME SPEC) -> (define NAME (%learn-ref IDX))
+(define (extract-declarations exprs)
+  (map
+   (lambda (e)
+     (match e
+       (('define-learn (? symbol? name) spec)
+        (let ((idx (learn-declare! spec)))
+          `(define ,name (%learn-ref ,idx))))
+       (('define-learn . _)
+        (throw 'laco-error 'define-learn
+               "expects (define-learn NAME SPEC), got ~a" e))
+       (('declare-learn-bytes . _)
+        (throw 'laco-error 'declare-learn-bytes
+               "declare-learn-bytes was removed; use (import (boom learn)) and define-learn"))
+       (else e)))
+   exprs))
+
 (define (rest-entry! offset opt)
   (hash-set! *rest-entries* offset opt))
 
@@ -89,17 +153,18 @@
 
 ;; #f when there is nothing to declare
 (define (gen-meta-trailer)
-  (and (or (> (learn-bytes) 0)
-           (> (hash-count (const #t) *rest-entries*) 0))
-       (let* ((rest (sort (hash-map->list list *rest-entries*)
-                          (lambda (a b) (< (car a) (car b)))))
-              (body (csexp `(lef-meta (version 1)
-                                      ,@(if (> (learn-bytes) 0)
-                                            `((learn-bytes ,(learn-bytes)))
-                                            '())
-                                      ,@(if (null? rest)
-                                            '()
-                                            `((rest ,@(append-map identity rest)))))))
-              (len (make-bytevector 4)))
-         (bytevector-u32-set! len 0 (bytevector-length body) 'big)
-         (bytevector-append (string->utf8 "LEFM") len body))))
+  (let ((objs (learn-objects)))
+    (and (or (not (null? objs))
+             (> (hash-count (const #t) *rest-entries*) 0))
+         (let* ((rest (sort (hash-map->list list *rest-entries*)
+                            (lambda (a b) (< (car a) (car b)))))
+                (body (csexp `(lef-meta (version 1)
+                                        ,@(if (null? objs)
+                                              '()
+                                              `((learn ,@objs)))
+                                        ,@(if (null? rest)
+                                              '()
+                                              `((rest ,@(append-map identity rest)))))))
+                (len (make-bytevector 4)))
+           (bytevector-u32-set! len 0 (bytevector-length body) 'big)
+           (bytevector-append (string->utf8 "LEFM") len body)))))

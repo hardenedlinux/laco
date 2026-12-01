@@ -30,6 +30,7 @@ Shipped libraries (`laco/lib/`):
 | `(scheme cxr)` | `caar` ... `cddddr` |
 | `(scheme case-lambda)` | `case-lambda` |
 | `(srfi 1)` | chibi-scheme's SRFI-1 (BSD, `laco/lib/srfi/1/COPYING`), unmodified |
+| `(boom learn)` | `define-learn` and the animula-boom online-learning helpers (`learn` category); zero overhead when not imported |
 
 Tests: `make check-r7rs ANIMULA_VM=/path/to/animula-vm` compiles and runs
 `tests/r7rs/*.scm` (the SRFI-1 suite, and `base.scm` for the features
