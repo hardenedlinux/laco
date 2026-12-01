@@ -17,6 +17,8 @@
 (define-module (laco compile)
   #:use-module (laco utils)
   #:use-module (laco module)
+  #:use-module (laco library)
+  #:use-module (laco assignment)
   #:use-module (laco env)
   #:use-module (laco parser)
   #:use-module (laco pass)
@@ -42,6 +44,7 @@
     (output-type (single-char #\t) (value #t))
     (version (single-char #\v) (value #f))
     (tier (value #t))
+    (library-path (single-char #\L) (value #t))
     (verbose (value #f))))
 
 (define hidden-option-spec
@@ -104,6 +107,9 @@ Options:
   --tier=kernel                  # Compile for the kernel tier: leave out
                                    default definitions that use display or
                                    device I/O
+  -L, [--library-path=dir]       # Look for R7RS libraries in dir as well
+                                   (may be given several times; see also
+                                   LACO_LIBRARY_PATH)
   -v, [--version]                # Show current version
 
   --help                         # Show this screen
@@ -245,7 +251,12 @@ Options:
     (error "File doens't exist!" filename))
   (when (file-exists? outfile)
     (delete-file outfile))
-  (let ((mod (read-as-mod filename)))
+  (let ((mod (let ((exprs (read-exprs filename)))
+               (if (uses-libraries? exprs)
+                   (make-library-mod filename
+                                     (assignment-convert
+                                      (expand-program exprs filename)))
+                   (read-as-mod filename)))))
     (cond
      ((mod-is-empty? mod)
       ;; TODO: Throw laco-warning here
@@ -291,6 +302,10 @@ Options:
       (parameterize ((output-file (->opt 'output))
                      (output-type (->opt 'output-type))
                      (need-verbose? (->opt 'verbose))
+                     (library-path (filter-map (lambda (o)
+                                                 (and (eq? (car o) 'library-path)
+                                                      (cdr o)))
+                                               options))
                      (target-tier (if (equal? (->opt 'tier) "kernel")
                                       'kernel
                                       'full)))

@@ -145,6 +145,35 @@ bugs to silently fix):
 
 ---
 
+### 3.6 R7RS libraries (library mode) — see `R7RS-LIBRARIES.md`
+
+- Programs with `import` / `define-library` go through `laco/library.scm`
+  (expansion to one flat program with `@lib/name` globals) and then
+  `laco/assignment.scm` (boxes for captured + assigned locals) before the
+  parser.  Legacy programs skip both — keep it that way unless asked.
+- Acceptance tests: `make check-r7rs ANIMULA_VM=...` (`tests/r7rs/`, the
+  SRFI-1 suite must stay at 0 failures) **and** the legacy suite
+  (`tests/scm` vs `tests/result`) must stay identical.
+- Invariants the code generator now relies on (each was a real bug):
+  - in a closure frame, captured values come first; a closure copies a
+    variable from its parent closure's environment, never through the
+    static link of a frame that may be gone;
+  - local offsets count only bindings on the same branch path
+    (`current-branch-path` in env.scm);
+  - a statement's value is popped unless marked `keep-value`; whether a
+    statement leaves a value is `leaves-value?` in lir.scm (letfun/letval:
+    their body; `if`: both arms);
+  - a subtree substituted into more than one place is copied with
+    `clone-fresh` (passes mutate nodes in place);
+  - a closure is identified by its own name, not its `kont` field (often an
+    anonymous id named `#f`);
+  - a `letfun` function that escapes or has free variables is a closure.
+- Debugging: `LACO_PASS_DUMP=<global>` (`"#f"` for main) prints the CPS of
+  that global after every pass; `LACO_DEBUG` prints a backtrace where a
+  compile error was raised.  To find which form breaks, split the program
+  into one form per file and bisect ranges (that is how every bug above was
+  found); then minimize to a few lines without libraries when possible.
+
 ## 4. Cross-pass coupling in the CPS→LIR pipeline (from a specific bug hunt — `closure-1`)
 
 This documents how several passes interact around tail calls and closures,
@@ -246,6 +275,13 @@ re-enable.
 ---
 
 ## 7. Current TODO (laco), roughly in priority order
+
+R7RS follow-ups (details in `R7RS-LIBRARIES.md`, "Limits"): dead global
+elimination after library expansion; real lambda lifting of local
+functions with free variables (today they become heap closures); the other
+R7RS-small libraries; `define-record-type` in `(scheme base)`; more SRFIs
+with their chibi tests under `tests/r7rs/`.
+
 
 1. Finish `hygienic-transform` support for `define` (including the
    function-shorthand form), using the lenient body-scanning strategy from

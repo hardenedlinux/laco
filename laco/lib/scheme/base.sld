@@ -1,0 +1,345 @@
+;;  -*-  indent-tabs-mode:nil; coding: utf-8 -*-
+;;  Copyright (C) 2026
+;;      "Mu Lei" known as "NalaGinrut" <mulei@gnu.org>
+;;  Laco is free software: you can redistribute it and/or modify
+;;  it under the terms of the GNU General Public License published
+;;  by the Free Software Foundation, either version 3 of the License,
+;;  or (at your option) any later version.
+
+;; (scheme base) for laco / animula-ng.
+;;
+;; Special forms and VM primitives come from (laco core) under their own
+;; names; what R7RS needs beyond them is written here in Scheme.  Calls of
+;; the variadic arithmetic and of a few others compile to the binary
+;; primitives directly (laco-inline); the procedures are used when passed as
+;; values.
+;;
+;; Not provided (no VM support yet): call/cc, dynamic-wind with escapes,
+;; string ports, symbol->string / string->symbol, number->string /
+;; string->number, exact rationals beyond 16/16 bits, bignums.
+;; `write' (scheme write) prints like `display'.
+
+(define-library (scheme base)
+  (export
+   ;; syntax
+   quote quasiquote unquote unquote-splicing lambda define set! if cond case
+   and or when unless let let* letrec letrec* begin do define-syntax
+   let-syntax letrec-syntax syntax-rules else => _ ...
+   let-values let*-values define-values guard parameterize
+   ;; equivalence, types
+   eq? eqv? equal? not boolean? boolean=? procedure? symbol? char? string?
+   vector? bytevector? pair? null? list?
+   ;; numbers
+   + - * / = < > <= >= number? integer? rational? real? complex? exact?
+   inexact? exact-integer? exact inexact zero? positive? negative? odd? even?
+   max min abs quotient remainder modulo gcd lcm floor ceiling truncate round
+   floor-quotient floor-remainder truncate-quotient truncate-remainder
+   numerator denominator square exact-integer-sqrt expt nan? infinite? finite?
+   ;; pairs and lists
+   cons car cdr set-car! set-cdr! caar cadr cdar cddr list make-list length
+   append reverse list-tail list-ref list-set! list-copy memq memv member
+   assq assv assoc
+   ;; characters, strings
+   char->integer integer->char char=? char<? char>? char<=? char>=?
+   make-string string string-length string-ref string-set! string=? string<?
+   string>? substring string-append string-copy string-copy! string-fill!
+   string->list list->string string-map string-for-each
+   ;; vectors, bytevectors
+   vector make-vector vector-ref vector-set! vector-length vector->list
+   list->vector vector-fill! vector-copy vector-map vector-for-each
+   make-bytevector bytevector-length bytevector-u8-ref bytevector-u8-set!
+   bytevector-copy bytevector-copy! bytevector-append
+   ;; control
+   apply map for-each values call-with-values dynamic-wind make-parameter
+   ;; exceptions
+   error raise with-exception-handler error-object? error-object-message
+   error-object-irritants read-error? file-error?
+   ;; output
+   newline features)
+
+  (import (rename (laco core)
+                  (apply %apply) (map %map) (for-each %for-each)
+                  (append %append) (make-vector %make-vector)
+                  (%string-append %string-append2)))
+
+  (laco-inline
+   (+ fold + 0) (* fold * 1) (- minus - 0) (/ minus / 1)
+   (= chain =) (< chain <) (> chain >) (<= chain <=) (>= chain >=)
+   (append direct append 2) (string-append direct %string-append 2))
+
+  (cond-expand
+   (animula-kernel)
+   (else
+    (laco-inline (apply direct apply 2) (map direct map 2)
+                 (for-each direct for-each 2))))
+
+  (begin
+    ;; ------------------------------------------------------------------
+    ;; numbers
+    (define (%fold2 op acc xs)
+      (if (null? xs) acc (%fold2 op (op acc (car xs)) (cdr xs))))
+    (define (%chain op xs)
+      (cond ((null? xs) #t)
+            ((null? (cdr xs)) #t)
+            ((op (car xs) (cadr xs)) (%chain op (cdr xs)))
+            (else #f)))
+    (define (+ . xs) (%fold2 (lambda (a b) (+ a b)) 0 xs))
+    (define (* . xs) (%fold2 (lambda (a b) (* a b)) 1 xs))
+    (define (- x . xs)
+      (if (null? xs) (- 0 x) (%fold2 (lambda (a b) (- a b)) x xs)))
+    (define (/ x . xs)
+      (if (null? xs) (/ 1 x) (%fold2 (lambda (a b) (/ a b)) x xs)))
+    (define (= . xs) (%chain (lambda (a b) (= a b)) xs))
+    (define (< . xs) (%chain (lambda (a b) (< a b)) xs))
+    (define (> . xs) (%chain (lambda (a b) (> a b)) xs))
+    (define (<= . xs) (%chain (lambda (a b) (<= a b)) xs))
+    (define (>= . xs) (%chain (lambda (a b) (>= a b)) xs))
+    (define (max x . xs)
+      (%fold2 (lambda (a b) (if (< a b) b a)) x xs))
+    (define (min x . xs)
+      (%fold2 (lambda (a b) (if (< b a) b a)) x xs))
+    (define (abs x) (if (< x 0) (- 0 x) x))
+    (define (quotient a b) (truncate-quotient a b))
+    (define (%gcd2 a b) (if (= b 0) (abs a) (%gcd2 b (remainder a b))))
+    (define (gcd . xs) (%fold2 %gcd2 0 xs))
+    (define (lcm . xs)
+      (%fold2 (lambda (a b)
+                (if (or (= a 0) (= b 0))
+                    0
+                    (abs (quotient (* a b) (%gcd2 a b)))))
+              1 xs))
+    (define (boolean=? a b . more)
+      (and (eq? a b) (or (null? more) (%apply boolean=? (cons b more)))))
+
+    ;; ------------------------------------------------------------------
+    ;; lists
+    (define (caar x) (car (car x)))
+    (define (cadr x) (car (cdr x)))
+    (define (cdar x) (cdr (car x)))
+    (define (cddr x) (cdr (cdr x)))
+    (define (length l)
+      (let lp ((l l) (n 0))
+        (if (pair? l) (lp (cdr l) (+ n 1)) n)))
+    (define (make-list n . fill)
+      (let ((x (if (pair? fill) (car fill) #f)))
+        (let lp ((n n) (acc '()))
+          (if (<= n 0) acc (lp (- n 1) (cons x acc))))))
+    (define (append . ls)
+      (cond ((null? ls) '())
+            ((null? (cdr ls)) (car ls))
+            (else (%append (car ls) (%apply append (cdr ls))))))
+    (define (reverse l)
+      (let lp ((l l) (acc '()))
+        (if (pair? l) (lp (cdr l) (cons (car l) acc)) acc)))
+    (define (list-tail l k)
+      (if (<= k 0) l (list-tail (cdr l) (- k 1))))
+    (define (list-copy l)
+      (if (pair? l) (cons (car l) (list-copy (cdr l))) l))
+    (define (memq x l)
+      (cond ((null? l) #f) ((eq? x (car l)) l) (else (memq x (cdr l)))))
+    (define (memv x l)
+      (cond ((null? l) #f) ((eqv? x (car l)) l) (else (memv x (cdr l)))))
+    (define (member x l . o)
+      (let ((same? (if (pair? o) (car o) equal?)))
+        (let lp ((l l))
+          (cond ((null? l) #f) ((same? x (car l)) l) (else (lp (cdr l)))))))
+    (define (assq x l)
+      (cond ((null? l) #f) ((eq? x (car (car l))) (car l)) (else (assq x (cdr l)))))
+    (define (assv x l)
+      (cond ((null? l) #f) ((eqv? x (car (car l))) (car l)) (else (assv x (cdr l)))))
+    (define (assoc x l . o)
+      (let ((same? (if (pair? o) (car o) equal?)))
+        (let lp ((l l))
+          (cond ((null? l) #f)
+                ((same? x (car (car l))) (car l))
+                (else (lp (cdr l)))))))
+
+    ;; ------------------------------------------------------------------
+    ;; control
+    (define (%spread args)               ; (a b (c d)) -> (a b c d)
+      (if (null? (cdr args)) (car args) (cons (car args) (%spread (cdr args)))))
+    (define (%any-null? ls)
+      (cond ((null? ls) #f) ((null? (car ls)) #t) (else (%any-null? (cdr ls)))))
+    (define (%map1 f l)
+      (if (pair? l) (cons (f (car l)) (%map1 f (cdr l))) '()))
+    (define (%for-each1 f l)
+      (when (pair? l) (f (car l)) (%for-each1 f (cdr l))))
+    (cond-expand
+     (animula-kernel
+      (define (map f l . ls)
+        (if (null? ls)
+            (%map1 f l)
+            (let lp ((ls (cons l ls)))
+              (if (%any-null? ls)
+                  '()
+                  (error "map: several lists need apply, not in the kernel tier")))))
+      (define (for-each f l . ls) (%for-each1 f l)))
+     (else
+      (define (apply f . args) (%apply f (%spread args)))
+      (define (map f l . ls)
+        (if (null? ls)
+            (%map f l)
+            (let lp ((ls (cons l ls)))
+              (if (%any-null? ls)
+                  '()
+                  (cons (%apply f (%map1 car ls)) (lp (%map1 cdr ls)))))))
+      (define (for-each f l . ls)
+        (if (null? ls)
+            (%for-each f l)
+            (let lp ((ls (cons l ls)))
+              (unless (%any-null? ls)
+                (%apply f (%map1 car ls))
+                (lp (%map1 cdr ls))))))))
+    (define (values . xs) (%values xs))
+    (define (dynamic-wind before thunk after)
+      ;; no continuations: only normal exit runs `after'
+      (before)
+      (let ((r (thunk))) (after) r))
+    (define (make-parameter init . conv)
+      (let ((value (if (pair? conv) ((car conv) init) init)))
+        (lambda args
+          (if (null? args)
+              value
+              (set! value (car args))))))
+    (define-syntax parameterize
+      (syntax-rules ()
+        ((_ () body ...) (let () body ...))
+        ((_ ((p v) rest ...) body ...)
+         (let ((param p) (new v))
+           (let ((old (param)))
+             (param new)
+             (let ((r (parameterize (rest ...) body ...)))
+               (param old)
+               r))))))
+
+    ;; ------------------------------------------------------------------
+    ;; multiple values
+    (define-syntax let-values
+      (syntax-rules ()
+        ((_ () body ...) (let () body ...))
+        ((_ ((formals expr) rest ...) body ...)
+         (call-with-values (lambda () expr)
+           (lambda formals (let-values (rest ...) body ...))))))
+    (define-syntax let*-values
+      (syntax-rules ()
+        ((_ bindings body ...) (let-values bindings body ...))))
+    (define-syntax %dv-set!
+      (syntax-rules ()
+        ((_ () l) #t)
+        ((_ (v . vs) l) (begin (set! v (car l)) (%dv-set! vs (cdr l))))))
+    (define-syntax define-values
+      (syntax-rules ()
+        ((_ (v ...) expr)
+         (begin
+           (define v #f) ...
+           (call-with-values (lambda () expr)
+             (lambda args (%dv-set! (v ...) args)))))))
+
+    ;; ------------------------------------------------------------------
+    ;; exceptions
+    (define (error message . irritants) (%error message irritants))
+    (define (read-error? x) #f)
+    (define (file-error? x) #f)
+    (define-syntax guard
+      (syntax-rules ()
+        ((_ (var clause ...) body ...)
+         (%guard (lambda () body ...)
+                 (lambda (var) (%guard-clauses var clause ...))))))
+    (define-syntax %guard-clauses
+      (syntax-rules (else =>)
+        ((_ var) (raise var))
+        ((_ var (else e ...)) (begin e ...))
+        ((_ var (test => f) clause ...)
+         (let ((t test)) (if t (f t) (%guard-clauses var clause ...))))
+        ((_ var (test) clause ...)
+         (let ((t test)) (if t t (%guard-clauses var clause ...))))
+        ((_ var (test e ...) clause ...)
+         (if test (begin e ...) (%guard-clauses var clause ...)))))
+
+    ;; ------------------------------------------------------------------
+    ;; characters and strings
+    (define (char=? a b) (= (char->integer a) (char->integer b)))
+    (define (char<? a b) (< (char->integer a) (char->integer b)))
+    (define (char>? a b) (> (char->integer a) (char->integer b)))
+    (define (char<=? a b) (<= (char->integer a) (char->integer b)))
+    (define (char>=? a b) (>= (char->integer a) (char->integer b)))
+    (define (make-string k . fill)
+      (%make-string k (if (pair? fill) (car fill) #\space)))
+    (define (string . chars) (list->string chars))
+    (define (string-append . ss)
+      (cond ((null? ss) "")
+            ((null? (cdr ss)) (car ss))
+            (else (%string-append2 (car ss) (%apply string-append (cdr ss))))))
+    (define (string-copy s . o)
+      (let ((start (if (pair? o) (car o) 0))
+            (end (if (and (pair? o) (pair? (cdr o))) (cadr o) (string-length s))))
+        (%string-copy s start end)))
+    (define (string-copy! to at from . o)
+      (let ((start (if (pair? o) (car o) 0))
+            (end (if (and (pair? o) (pair? (cdr o))) (cadr o) (string-length from))))
+        (%string-copy! to at from start end)))
+    (define (string-fill! s c . o)
+      (let ((start (if (pair? o) (car o) 0))
+            (end (if (and (pair? o) (pair? (cdr o))) (cadr o) (string-length s))))
+        (%string-fill! s c start end)))
+    (define (string->list s)
+      (let lp ((i (- (string-length s) 1)) (acc '()))
+        (if (< i 0) acc (lp (- i 1) (cons (string-ref s i) acc)))))
+    (define (%string-compare a b)        ; -1, 0, 1
+      (let ((la (string-length a)) (lb (string-length b)))
+        (let lp ((i 0))
+          (cond ((and (= i la) (= i lb)) 0)
+                ((= i la) -1)
+                ((= i lb) 1)
+                ((char<? (string-ref a i) (string-ref b i)) -1)
+                ((char>? (string-ref a i) (string-ref b i)) 1)
+                (else (lp (+ i 1)))))))
+    (define (string<? a b) (< (%string-compare a b) 0))
+    (define (string>? a b) (> (%string-compare a b) 0))
+    (define (string-map f s) (list->string (map f (string->list s))))
+    (define (string-for-each f s) (for-each f (string->list s)))
+
+    ;; ------------------------------------------------------------------
+    ;; vectors and bytevectors
+    (define (make-vector k . fill)
+      (%make-vector k (if (pair? fill) (car fill) #f)))
+    (define (vector->list v . o)
+      (let ((start (if (pair? o) (car o) 0))
+            (end (if (and (pair? o) (pair? (cdr o))) (cadr o) (vector-length v))))
+        (let lp ((i (- end 1)) (acc '()))
+          (if (< i start) acc (lp (- i 1) (cons (vector-ref v i) acc))))))
+    (define (list->vector l)
+      (let ((v (%make-vector (length l) #f)))
+        (let lp ((l l) (i 0))
+          (if (pair? l)
+              (begin (vector-set! v i (car l)) (lp (cdr l) (+ i 1)))
+              v))))
+    (define (vector-fill! v x . o)
+      (let ((start (if (pair? o) (car o) 0))
+            (end (if (and (pair? o) (pair? (cdr o))) (cadr o) (vector-length v))))
+        (do ((i start (+ i 1))) ((>= i end)) (vector-set! v i x))))
+    (define (vector-copy v . o)
+      (let ((start (if (pair? o) (car o) 0))
+            (end (if (and (pair? o) (pair? (cdr o))) (cadr o) (vector-length v))))
+        (let ((r (%make-vector (- end start) #f)))
+          (do ((i start (+ i 1))) ((>= i end) r)
+            (vector-set! r (- i start) (vector-ref v i))))))
+    (define (vector-map f v) (list->vector (map f (vector->list v))))
+    (define (vector-for-each f v) (for-each f (vector->list v)))
+    (define (make-bytevector k . fill)
+      (%make-bytevector k (if (pair? fill) (car fill) 0)))
+    (define (bytevector-copy bv . o)
+      (let ((start (if (pair? o) (car o) 0))
+            (end (if (and (pair? o) (pair? (cdr o))) (cadr o) (bytevector-length bv))))
+        (%bytevector-copy bv start end)))
+    (define (bytevector-copy! to at from . o)
+      (let ((start (if (pair? o) (car o) 0))
+            (end (if (and (pair? o) (pair? (cdr o))) (cadr o) (bytevector-length from))))
+        (%bytevector-copy! to at from start end)))
+
+    ;; ------------------------------------------------------------------
+    (define (newline . port) (display "\n"))
+    (define (features)
+      (cond-expand
+       (animula-kernel '(r7rs laco animula ratios animula-kernel))
+       (else '(r7rs laco animula ratios animula-full))))))

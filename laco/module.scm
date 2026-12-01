@@ -29,6 +29,8 @@
 
             mod-is-empty?
             read-as-mod
+            read-exprs
+            make-library-mod
             target-tier))
 
 ;; Target tier: 'full (default) or 'kernel.  The kernel tier has no display or
@@ -114,6 +116,22 @@
                   (else #t)))
               defaults)
       defaults))
+
+;; All forms of a file.
+(define (read-exprs filename)
+  (call-with-input-file filename
+    (lambda (port)
+      (let lp ((ret '()))
+        (let ((e (read port)))
+          (if (eof-object? e)
+              (reverse ret)
+              (lp (cons e ret))))))))
+
+;; A program already expanded by (laco library): no implicit defaults, the
+;; libraries provide everything.
+(define (make-library-mod filename exprs)
+  (make-mod filename '() `(begin ,@(extract-declarations exprs))
+            (new-env (string->symbol filename))))
 
 ;; If mod-path is #f, then it's the main script
 (define* (read-as-mod filename #:optional (mod-path '()))
