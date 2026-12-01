@@ -31,10 +31,13 @@ GUILE_CFLAGS = -Wunbound-variable -Warity-mismatch -Wformat
 GUILEC = GUILE_LOAD_COMPILED_PATH=$(abs_builddir)/$(OBJDIR) GUILE_AUTO_COMPILE=0 $(GUILD) compile $(GUILE_CFLAGS)
 
 # version.scm is generated separately; it is not part of the source scan.
-SCM_SOURCES = $(sort $(shell find $(abs_srcdir)/laco -name '*.scm' ! -path '$(VERSION_SCM)'))
+# laco/lib holds the R7RS libraries laco compiles for Animula (.sld and the
+# files they include): installed as they are, never compiled by guild.
+SCM_SOURCES = $(sort $(shell find $(abs_srcdir)/laco -name '*.scm' ! -path '$(VERSION_SCM)' ! -path '$(abs_srcdir)/laco/lib/*'))
 GO_FILES = $(patsubst $(abs_srcdir)/%.scm,$(OBJDIR)/%.go,$(SCM_SOURCES))
+R7RS_LIB_FILES = $(sort $(shell find $(abs_srcdir)/laco/lib -type f))
 
-.PHONY: all version modules check install uninstall clean distclean
+.PHONY: all version modules check check-r7rs install uninstall clean distclean
 
 all: modules
 
@@ -66,11 +69,23 @@ check: modules
 	 GUILE_LOAD_COMPILED_PATH="$(abs_builddir)/$(OBJDIR)" \
 	 $(GUILE) -L "$(abs_srcdir)" -C "$(OBJDIR)" "$(abs_srcdir)/tests/test.scm"
 
+# R7RS library tests (tests/r7rs: chibi's SRFI-1 suite and base.scm), run on
+# an Animula VM:  make check-r7rs ANIMULA_VM=/path/to/animula-vm
+check-r7rs: modules
+	@LACO="$(abs_builddir)/pre-inst-env laco" \
+	 "$(abs_srcdir)/tests/r7rs/run.sh"
+
 install: modules
 	@set -e; \
 	moddir="$(DESTDIR)$(GUILE_MODULE_DIR)"; \
 	godir="$(DESTDIR)$(GUILE_COMPILED_DIR)"; \
 	for src in $(SCM_SOURCES) "$(VERSION_SCM)"; do \
+	  rel=$${src#$(abs_srcdir)/}; \
+	  dst="$$moddir/$$rel"; \
+	  mkdir -p "$$(dirname "$$dst")"; \
+	  $(INSTALL_DATA) "$$src" "$$dst"; \
+	done; \
+	for src in $(R7RS_LIB_FILES); do \
 	  rel=$${src#$(abs_srcdir)/}; \
 	  dst="$$moddir/$$rel"; \
 	  mkdir -p "$$(dirname "$$dst")"; \
