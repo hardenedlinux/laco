@@ -1,9 +1,10 @@
 (hall-description
  (name "laco")
  (prefix "")
- (version "0.4.4")
+ (version "0.6")
  (author "Mu Lei known as NalaGinrut")
- (copyright (2021))
+ (copyright (2021 2026))
+ (email "mulei@gnu.org")
  (synopsis "Lambda Compiler")
  (description
   "Laco is a r7rs Scheme compiler for Animula VM which is designed for functional programming on embedded system.")
