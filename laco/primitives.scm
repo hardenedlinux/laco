@@ -21,6 +21,7 @@
   #:use-module (laco records)
   #:use-module (ice-9 match)
   #:use-module (ice-9 pretty-print)
+  #:use-module (laco prim-helpers)
   #:export (symbol->primitive
             is-op-a-primitive?
             primitive-register!
@@ -84,7 +85,7 @@
 
 ;; Of course, we can record the primitive number when defining the primitive with
 ;; a macro. However, an explicit lookup table is useful for debug.
-(define *prim-table*
+(define *base-prim-table*
   '(
     ;; basic primitives
     return ; 0
@@ -215,6 +216,23 @@
     key-down?                 ; 16 + 105 = 121
     ))
 
+;; Helper functions (animula-ng, numbered from *helper-base*), generated from
+;; the animula-ng primitive spec into (laco prim-helpers).  Numbers between
+;; the base table and *helper-base* are reserved.
+(define *prim-table*
+  (let* ((base *base-prim-table*)
+         (n (length base))
+         (reserved (map (lambda (i) (symbol-append 'reserved- (string->symbol
+                                                              (number->string i))))
+                        (iota (- *helper-base* n) n)))
+         (helpers (map cadr (sort *helper-primitives*
+                                  (lambda (a b) (< (car a) (car b)))))))
+    (unless (equal? (map car (sort *helper-primitives*
+                                   (lambda (a b) (< (car a) (car b)))))
+                    (iota (length helpers) *helper-base*))
+      (error "helper primitives must be numbered contiguously from" *helper-base*))
+    (append base reserved helpers)))
+
 (define (print-primitives)
   (display "--------PRIMITIVES--------\n")
   (pretty-print
@@ -286,7 +304,19 @@
          ))
 
 (define (applicable-primitive? p)
-  (not (memq (primitive-name p) *inapplicable-primitive*)))
+  (not (or (memq (primitive-name p) *inapplicable-primitive*)
+           (assq-ref (map (lambda (h) (cons (cadr h) #t)) *helper-primitives*)
+                     (primitive-name p)))))
+
+;; Helpers run only in the VM: register them as side-effecting primitives
+;; that must never be evaluated at compile time.
+(for-each
+ (lambda (h)
+   (match h
+     ((num name arity args ret)
+      (new-primitive name arity #t
+                     (lambda _ (gen-error name))))))
+ *helper-primitives*)
 
 (define (make-pred type)
   (lambda (t)

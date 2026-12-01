@@ -19,6 +19,7 @@
   #:use-module (laco env)
   #:use-module (laco records)
   #:use-module (ice-9 match)
+  #:use-module (laco lef-meta)
   #:export (mod
             mod?
             mod-filename
@@ -125,6 +126,7 @@
           (close port)
           ;; TOD: Change `begin' to `module'
           ;; skip <eof>
-          `(begin ,@(defaults-for-tier) ,@(reverse! ret)))
+          `(begin ,@(defaults-for-tier)
+                  ,@(extract-declarations (reverse! ret))))
          (else (lp (cons e ret)))))))
   (make-mod filename mod-path (read-all-exprs) (new-env (string->symbol filename))))

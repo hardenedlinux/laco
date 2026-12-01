@@ -20,6 +20,7 @@
   #:use-module (ice-9 match)
   #:use-module (srfi srfi-1)
   #:use-module (laco records)
+  #:use-module (laco lef-meta)
   #:use-module ((rnrs) #:select (make-bytevector
                                  bytevector?
                                  bytevector-u32-set!
@@ -82,7 +83,9 @@
   (for-each (lambda (b) (put-bytevector port b)) m)
   (for-each (lambda (b) (put-bytevector port b)) g)
   (for-each (lambda (b) (put-bytevector port b)) p)
-  (for-each (lambda (b) (put-bytevector port b)) c))
+  (for-each (lambda (b) (put-bytevector port b)) c)
+  (let ((meta (gen-meta-trailer)))
+    (when meta (put-bytevector port meta))))
 
 (define (assembler out sasm)
   (define (fix-location pl)

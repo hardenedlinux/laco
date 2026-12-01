@@ -70,6 +70,8 @@ SOURCES = laco/assembler/sasm.scm \
           laco/utils.scm \
           laco/sasm.scm \
           laco/records.scm \
+          laco/prim-helpers.scm \
+          laco/lef-meta.scm \
           laco/primitives.scm \
           laco/object.scm \
           laco/module.scm \
