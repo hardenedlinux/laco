@@ -88,11 +88,12 @@
      expr)
 
     (($ letcont/k ($ bind-special-form/k _ var value body))
-     ;; A lambda/k continuation bound by letcont/k may terminate with a tail
-     ;; call passing `current-fn-kont`; a non-lambda value (such as a seq/k
-     ;; prefix) is evaluated for effect/value and is never in tail position.
-     (bind-special-form/k-value-set!
-      expr (tco value (lambda/k? value)))
+     ;; A letcont/k value may be a join/branch continuation (either a lambda/k
+     ;; or an inlined branch body stripped of its outer lambda/k by func-inline).
+     ;; Non-tail seq/k prefixes pass `prim:return` (not `current-fn-kont`), so
+     ;; inheriting `tail-body?` into `value` is safe and preserves TCO across
+     ;; nested branches.
+     (bind-special-form/k-value-set! expr (tco value tail-body?))
      (bind-special-form/k-body-set! expr (tco body tail-body?))
      expr)
 
@@ -140,8 +141,7 @@
           ((and (current-def) (eq? (current-def) (cps->name f)))
            (ptc-register! (cps->name f))
            (tag-proper-tail-recursion! expr))
-          ((and (no-proc-in-list? args)
-                (not (is-ptc? (cps->name f))))
+          ((no-proc-in-list? args)
            (cps-property-set! expr 'tail-call #t))))
         ;; Return to current function's continuation: `(fn-k val)`
         ((and tail-body?

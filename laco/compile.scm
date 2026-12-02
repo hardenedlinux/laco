@@ -23,6 +23,7 @@
   #:use-module (laco env)
   #:use-module (laco parser)
   #:use-module (laco pass)
+  #:use-module (laco pass known-lambda-lifting)
   #:use-module (laco cps)
   #:use-module (laco ast)
   #:use-module (laco lir)
@@ -122,7 +123,8 @@ Options:
   (display announce-foot))
 
 (define (optimize cexpr)
-  (define (do-optimize cexpr)
+  ;; Phase A: high-level CPS cleanup (re-entrant, before lowering).
+  (define (do-high-level cexpr)
     (run-pass
      cexpr
      normalize
@@ -138,7 +140,11 @@ Options:
      eta-function
      delta-reduction
      fold-branch
-     useless-constant
+     useless-constant))
+  ;; Phase B: single-shot lowering (TCO, escape, closure conversion, lifting).
+  (define (do-lowering cexpr)
+    (run-pass
+     cexpr
      tail-call-optimizing
      escape-analysis
      primitive-conversion
@@ -149,31 +155,43 @@ Options:
      ;; NOTE: lambda-lifting must be at the end, otherwise the lifted results will
      ;;       miss all the rest passes.
      lambda-lifting))
-  (init-optimizations)
-  (parameterize ((current-kont 'global)
-                 (is-top? #t))
-    (top-level-for-each
-     ;; NOTE: We scan all free-vars in globals before any optimizing to make sure
-     ;;       no any free-var will be eliminated in dead-function-elimination.
-     (lambda (_ e)
-       (for-each set-fv-in-globals! (map id-name (free-vars e)))))
-    ;; Optimize the globals that exist now, each once.  Lambda lifting adds
-    ;; globals while this runs; they were optimized as part of the function
-    ;; they came from, and iterating the table while it grows visited them
-    ;; or not depending on hash order (a second closure conversion of
-    ;; converted code then failed).
+  (define (sorted-globals)
     (let ((globals '()))
       (top-level-for-each (lambda (f e) (set! globals (cons f globals))))
+      (sort globals (lambda (a b) (string<? (symbol->string a)
+                                            (symbol->string b))))))
+  (init-optimizations)
+  (let ((main1 #f))
+    (parameterize ((current-kont 'global)
+                   (is-top? #t))
+      (top-level-for-each
+       ;; NOTE: We scan all free-vars in globals before any optimizing to make sure
+       ;;       no any free-var will be eliminated in dead-function-elimination.
+       (lambda (_ e)
+         (for-each set-fv-in-globals! (map id-name (free-vars e)))))
+      ;; Phase A1: high-level cleanup on all existing globals.
       (for-each
        (lambda (f)
          (let ((e (top-level-ref f)))
            (when e
              (parameterize ((current-def f))
-               ;; Prevent unecessary lifting and inline for global functions
-               (top-level-set! f (do-optimize e))))))
-       (sort globals (lambda (a b) (string<? (symbol->string a)
-                                             (symbol->string b)))))))
-  (do-optimize cexpr))
+               (top-level-set! f (do-high-level e))))))
+       (sorted-globals)))
+    (set! main1 (do-high-level cexpr))
+    ;; Whole-program known-call + non-escaping lambda lifting (eliminates
+    ;; heap closures for named-let / do / local helper loops before lowering).
+    (let ((main2 (known-lambda-lift-program! main1)))
+      ;; Phase B: lower every global (including newly lifted loops), then main.
+      (parameterize ((current-kont 'global)
+                     (is-top? #t))
+        (for-each
+         (lambda (f)
+           (let ((e (top-level-ref f)))
+             (when e
+               (parameterize ((current-def f))
+                 (top-level-set! f (do-lowering e))))))
+         (sorted-globals)))
+      (do-lowering main2))))
 
 (define (lir-optimize lexpr)
   (define (do-optimize lexpr)
