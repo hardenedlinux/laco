@@ -68,6 +68,11 @@ k_reject k-rej-transitive '(import (user helper)) (f 9)'
 cat > "$out/k-ok.scm" << 'EOF'
 (import (scheme base) (scheme cxr) (srfi 2) (srfi 26) (boom learn))
 (define-learn rate (ewma 4))
+(define-record-type sample
+  (make-sample val)
+  sample?
+  (val sample-val set-sample-val!)
+  (tag sample-tag))
 (define avail
   (cond-expand
    ((library (scheme inexact)) 1000)
@@ -78,7 +83,13 @@ cat > "$out/k-ok.scm" << 'EOF'
 (define f (cut + 5 <>))
 (define g (cut - <> <>))
 (learn-ewma-update! rate 100)
-(and-let* ((a avail)
+(define s (make-sample avail))
+(when (and (sample? s) (not (sample-tag s)))
+  (set-sample-val! s (let* ((x (sample-val s))
+                            (y (case x ((10) 10) (else 0))))
+                       (do ((i 0 (+ i 1)) (acc y (+ acc 0)))
+                           ((= i 2) acc)))))
+(and-let* ((a (sample-val s))
            (b (f a))
            (c (g b 3))
            (d (caaar '(((30))))))

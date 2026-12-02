@@ -17,10 +17,11 @@
 (define-module (laco reserved)
   #:export (is-reserved-symbol?))
 
-;; NOTE: we don't allow primitives-redefine, so this list is for checking.
+;; NOTE: Core syntax forms and VM primitives; derived forms (cond, case,
+;; and, or, when, unless, let*, do, define-record-type) are R7RS macros.
 (define *reserved*
-  `(quote quasiquote unquote unquote-splicing lambda if set!
-          cond and or case let let* letrec begin do define delay
+  `(quote quasiquote unquote unquote-splicing lambda lambda* if set!
+          let letrec letrec* begin define define* delay
           let-syntax letrec-syntax syntax-rules define-syntax
           ,@(@@ (laco primitives) *prim-table*)))
 

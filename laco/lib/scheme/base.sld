@@ -27,7 +27,7 @@
    quote quasiquote unquote unquote-splicing lambda define set! if cond case
    and or when unless let let* letrec letrec* begin do define-syntax
    let-syntax letrec-syntax syntax-rules else => _ ...
-   parameterize
+   define-record-type parameterize
    ;; equivalence, types
    eq? eqv? equal? not boolean? boolean=? procedure? symbol? char? string?
    vector? bytevector? pair? null? list?
@@ -82,6 +82,150 @@
                  (for-each direct for-each 2))))
 
   (begin
+    ;; ------------------------------------------------------------------
+    ;; R7RS-small (section 7.3 & 5.5) derived expression & record macros
+    (define-syntax when
+      (syntax-rules ()
+        ((when test result1 result2 ...)
+         (if test (begin result1 result2 ...)))))
+    (define-syntax unless
+      (syntax-rules ()
+        ((unless test result1 result2 ...)
+         (if test #f (begin result1 result2 ...)))))
+    (define-syntax and
+      (syntax-rules ()
+        ((and) #t)
+        ((and test) test)
+        ((and test1 test2 ...)
+         (if test1 (and test2 ...) #f))))
+    (define-syntax or
+      (syntax-rules ()
+        ((or) #f)
+        ((or test) test)
+        ((or test1 test2 ...)
+         (let ((x test1))
+           (if x x (or test2 ...))))))
+    (define-syntax cond
+      (syntax-rules (else =>)
+        ((cond (else result1 result2 ...))
+         (begin result1 result2 ...))
+        ((cond (test => result))
+         (let ((temp test))
+           (if temp (result temp))))
+        ((cond (test => result) clause1 clause2 ...)
+         (let ((temp test))
+           (if temp
+               (result temp)
+               (cond clause1 clause2 ...))))
+        ((cond (test)) test)
+        ((cond (test) clause1 clause2 ...)
+         (let ((temp test))
+           (if temp temp (cond clause1 clause2 ...))))
+        ((cond (test result1 result2 ...))
+         (if test (begin result1 result2 ...)))
+        ((cond (test result1 result2 ...) clause1 clause2 ...)
+         (if test
+             (begin result1 result2 ...)
+             (cond clause1 clause2 ...)))))
+    (define-syntax %case-test
+      (syntax-rules ()
+        ((%case-test key) #f)
+        ((%case-test key d) (eqv? key 'd))
+        ((%case-test key d1 d2 ...)
+         (if (eqv? key 'd1) #t (%case-test key d2 ...)))))
+    (define-syntax %case-clauses
+      (syntax-rules (else =>)
+        ((%case-clauses key) #f)
+        ((%case-clauses key (else => result))
+         (result key))
+        ((%case-clauses key (else result1 result2 ...))
+         (begin result1 result2 ...))
+        ((%case-clauses key ((atoms ...) => result) clause ...)
+         (if (%case-test key atoms ...)
+             (result key)
+             (%case-clauses key clause ...)))
+        ((%case-clauses key ((atoms ...) result1 result2 ...) clause ...)
+         (if (%case-test key atoms ...)
+             (begin result1 result2 ...)
+             (%case-clauses key clause ...)))))
+    (define-syntax case
+      (syntax-rules ()
+        ((case key clause ...)
+         (let ((atom-key key))
+           (%case-clauses atom-key clause ...)))))
+    (define-syntax let*
+      (syntax-rules ()
+        ((let* () body1 body2 ...)
+         (let () body1 body2 ...))
+        ((let* ((name1 val1)) body1 body2 ...)
+         (let ((name1 val1)) body1 body2 ...))
+        ((let* ((name1 val1) (name2 val2) ...) body1 body2 ...)
+         (let ((name1 val1))
+           (let* ((name2 val2) ...)
+             body1 body2 ...)))))
+    (define-syntax do
+      (syntax-rules ()
+        ((do ((var init step ...) ...)
+             (test expr ...)
+             command ...)
+         (let loop ((var init) ...)
+           (if test
+               (begin #f expr ...)
+               (begin
+                 command ...
+                 (loop (do "step" var step ...) ...)))))
+        ((do "step" x) x)
+        ((do "step" x y) y)))
+    (define-syntax %record-size
+      (syntax-rules ()
+        ((%record-size acc) acc)
+        ((%record-size acc f rest ...)
+         (%record-size (+ acc 1) rest ...))))
+    (define-syntax %record-fields
+      (syntax-rules ()
+        ((%record-fields idx (field accessor))
+         (define (accessor r) (vector-ref r idx)))
+        ((%record-fields idx (field accessor modifier))
+         (begin
+           (define (accessor r) (vector-ref r idx))
+           (define (modifier r v) (vector-set! r idx v))))
+        ((%record-fields idx (field accessor) rest1 rest ...)
+         (begin
+           (define (accessor r) (vector-ref r idx))
+           (%record-fields (+ idx 1) rest1 rest ...)))
+        ((%record-fields idx (field accessor modifier) rest1 rest ...)
+         (begin
+           (define (accessor r) (vector-ref r idx))
+           (define (modifier r v) (vector-set! r idx v))
+           (%record-fields (+ idx 1) rest1 rest ...)))))
+    (define-syntax define-record-type
+      (syntax-rules ()
+        ((define-record-type name (ctor) pred)
+         (begin
+           (define tag (list 'name))
+           (define name tag)
+           (define (pred obj)
+             (and (vector? obj)
+                  (= (vector-length obj) 1)
+                  (eq? (vector-ref obj 0) tag)))
+           (define (ctor) (vector tag))))
+        ((define-record-type name
+           (ctor cfield ...)
+           pred
+           (field accessor modifier ...) ...)
+         (begin
+           (define tag (list 'name))
+           (define name tag)
+           (define (pred obj)
+             (and (vector? obj)
+                  (= (vector-length obj) (%record-size 1 field ...))
+                  (eq? (vector-ref obj 0) tag)))
+           (define ctor
+             (let ((field #f) ...)
+               (lambda (cfield ...)
+                 (vector tag field ...))))
+           (%record-fields 1 (field accessor modifier ...) ...)))))
+
     ;; ------------------------------------------------------------------
     ;; numbers
     (define (%fold2 op acc xs)

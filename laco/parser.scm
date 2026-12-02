@@ -128,11 +128,11 @@
     (if (null? next)
         (make-collection (reverse ret) 'list (length ret))
         (match (car next)
-          (((? quoted?) ,e)
+          (((? quoted?) e)
            (lp (cdr next) (cons (parser (car next)) ret)))
           ((? list? ll)
            (lp (cdr next)
-               (cons (make-collection (map parser ll) 'list (length ll))
+               (cons (list-comprehension->ast ll parser)
                      ret)))
           ((? pair? p)
            (lp (cdr next)
@@ -274,53 +274,6 @@
                   (else (throw 'laco-error parse-it
                                "if: can't match any cases! `~a'" expr)))))
        (make-branch (list e b1 b2))))
-    (('cond body ...)
-     (let ((tmpvar (gensym "cond.tmp.var-")))
-       ;; Because I don't have time at present to write macro system, I have to write `cond'
-       ;; as a built-in special form here. It'd be a macro (external special form) in the future.
-       (match body
-         ((('else rhs ...))
-          (parse-it `(begin ,@rhs) #:pos 'closure-level #:body-begin? #t))
-         (((tst '=> rhs) rest ...)
-          (let ((x tmpvar))
-            (parse-it `(let ((,x ,tst))
-                         (if ,x
-                             (,rhs ,x)
-                             (cond ,@rest))))))
-         (((tst rhs ...) rest ...)
-          (parse-it `(if ,tst
-                         (begin ,@rhs)
-                         (cond ,@rest)))))))
-    (('when tst body ...)
-     (parse-it `(if ,tst (begin ,@body))))
-    (('unless tst body ...)
-     (parse-it `(if ,tst #f (begin ,@body))))
-    (('case key clauses ...)
-     ;; datums are compared with eqv? (a primitive), not memv
-     (let ((tmp (gensym "case.key-")))
-       (define (clause->cond c)
-         (match c
-           (('else '=> f) `(else (,f ,tmp)))
-           (('else e ...) `(else ,@e))
-           (((datums ...) '=> f)
-            `((or ,@(map (lambda (d) `(eqv? ,tmp (quote ,d))) datums)) (,f ,tmp)))
-           (((datums ...) e ...)
-            `((or ,@(map (lambda (d) `(eqv? ,tmp (quote ,d))) datums)) ,@e))
-           (else (throw 'laco-error parse-it "case: bad clause `~a'" c))))
-       (parse-it `(let ((,tmp ,key))
-                    (cond ,@(map clause->cond clauses)
-                          ,@(if (any (lambda (c) (eq? (car c) 'else)) clauses)
-                                '()
-                                '((else #f))))))))
-    (('do ((vars inits steps ...) ...) (tst res ...) body ...)
-     (let ((loop (gensym "do.loop-")))
-       (parse-it
-        `(let ,loop ,(map list vars inits)
-           (if ,tst
-               (begin #f ,@res)
-               (begin ,@body
-                      (,loop ,@(map (lambda (v s) (if (null? s) v (car s)))
-                                    vars steps))))))))
     (('lambda pattern body ...)
      (let-values (((kvs fb) (extract-all-local-defs-from-let-body body)))
        (let* ((ids (extract-ids pattern))
@@ -351,7 +304,7 @@
          (parse-it (fold (lambda (x p)
                            (match x
                              ;; FIXME: Should be letrec*
-                             (('define var expr) `(let* ((,var ,expr)) ,p))
+                             (('define var expr) `(let ((,var ,expr)) ,p))
                              (else (throw 'laco-error parse-it
                                           "Invalid local definition `~a'!" x))))
                          `(begin ,@rest) defs)
@@ -359,7 +312,7 @@
       (else
        ;; If the definition is in begin expr, but not in closure-toplevel, this
        ;; definition is the top level definition.
-       (let lp((next body) (p #t) (ret '()))
+       (let lp ((next body) (p #t) (ret '()))
          (cond
           ((null? next)
            (if (= 1 (length ret))
@@ -367,6 +320,12 @@
                (make-seq (reverse ret))))
           (else
            (match (car next)
+             (('begin inner ...)
+              (lp (append inner (cdr next)) p ret))
+             (((? search-macro-def m) args ...)
+              (let ((expanded (parameterize ((current-macro-context m))
+                                ((search-macro-def m) args))))
+                (lp (cons expanded (cdr next)) p ret)))
              ;; make sure inner definitions are available in a row
              (('define whatever ...)
               (lp (cdr next) p (cons (parse-it (car next) #:body-begin? p) ret)))
@@ -394,30 +353,6 @@
                                                    `(begin ,@fb)
                                                    `(letrec* ,kvs (begin ,@fb))))))
                       (,id ,@vs))))))
-    (('let* ((ks vs) ...) body ...)
-     (letrec ((dispatch
-               (lambda (kk vv)
-                 (cond
-                  ((and (null? kk) (null? vv)) `(begin ,@body))
-                  (else
-                   ;; NOTE: make sure each ks is defined in order
-                   `(let ((,(car kk) ,(car vv)))
-                      ,(dispatch (cdr kk) (cdr vv))))))))
-       (parse-it (dispatch ks vs))))
-    (('or rest ...)
-     (cond
-      ((null? rest) (gen-constant #f))
-      ((null? (cdr rest)) (parse-it (car rest)))
-      (else
-       (parse-it `(let ((cnd ,(car rest)))
-                    (if cnd cnd (or ,@(cdr rest))))))))
-    (('and rest ...)
-     (cond
-      ((null? rest) (gen-constant #t))
-      ((null? (cdr rest)) (parse-it (car rest)))
-      (else
-       (parse-it `(let ((cnd ,(car rest)))
-                    (if cnd (and ,@(cdr rest)) #f))))))
     (('quote (? template-wrapped? s))
      ;; a macro argument inside quoted template data, e.g. 'expr in
      ;; (syntax-rules () ((_ expr) (check 'expr expr))): the datum itself
@@ -445,6 +380,7 @@
                                     'list (length e)))
     (('vector e ...) (make-collection (map parse-it e) 'vector (length e)))
     ((? bytevector? e) (gen-constant e))
+    ((? vector? v) (parse-it `(quote ,v)))
     (((? search-macro-def m) args ...)
      ;; is a macro expanding
      (let ((syntax-transformer (search-macro-def m)))
@@ -458,7 +394,8 @@
          (let-values (((ids bindings) (cook-opt-args (ref-var f) args)))
            (let ((new-expr `(,op ,@ids)))
              (set-object-property! new-expr 'is-extracted? #t)
-             (parse-it `(let* (,@bindings) ,new-expr)))
+             (parse-it (fold-right (lambda (b body) `(let (,b) ,body))
+                                   new-expr bindings)))
            #;
            (make-call #f f              ; ;
            (map (lambda (e) (parse-it e #:use 'value)) (map cadr bindings)))))

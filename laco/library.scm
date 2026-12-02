@@ -106,6 +106,19 @@
     (hash-set! *aliases* a b)
     a))
 
+;; Map fresh unbound template symbols (from `expand-macro`) back to their
+;; original spellings so unbound literal keywords survive macro-to-macro
+;; expansion while remaining distinct as introduced binders.
+(define *fresh-orig* (make-hash-table))
+(define (fresh-orig s)
+  (or (hash-ref *fresh-orig* s) s))
+
+(define (same-binding? b1 b2)
+  (or (eq? b1 b2)
+      (and (binding? b1) (binding? b2)
+           (eq? (binding-kind b1) (binding-kind b2))
+           (eq? (binding-value b1) (binding-value b2)))))
+
 (define-record-type <lib>
   (make-lib name exports)
   lib?
@@ -119,9 +132,9 @@
 (define *core-syntax*
   '(quote quasiquote unquote unquote-splicing lambda lambda* define define*
           define-learn
-          set! if cond case and or when unless let let* letrec letrec* begin
-          do define-syntax let-syntax letrec-syntax syntax-rules else => _ ...
-          cons list vector define-record-type))
+          set! if let letrec letrec* begin
+          define-syntax let-syntax letrec-syntax syntax-rules else => _ ...
+          cons list vector))
 
 (define (core-names)
   (append *core-syntax*
@@ -387,12 +400,6 @@
                (import-set->alist set)))
    sets))
 
-(define (same-binding? a b)
-  (or (eq? a b)
-      (and (memq (binding-kind a) '(var core))
-           (eq? (binding-kind a) (binding-kind b))
-           (eq? (binding-value a) (binding-value b)))))
-
 ;; ---------------------------------------------------------------------------
 ;; Inline rules (laco extension)
 ;; ---------------------------------------------------------------------------
@@ -428,8 +435,11 @@
       (else
        (let ((ts (map (lambda (_) (gensym "chain.")) args)))
          `(let ,(map list ts args)
-            (and ,@(map (lambda (a b) `(,op ,a ,b))
-                        (drop-right ts 1) (cdr ts))))))))
+            ,(let loop ((pairs (map (lambda (a b) `(,op ,a ,b))
+                                    (drop-right ts 1) (cdr ts))))
+               (if (null? (cdr pairs))
+                   (car pairs)
+                   `(if ,(car pairs) ,(loop (cdr pairs)) #f))))))))
     (('direct op n)
      (and (= n (length args)) `(,op ,@args)))
     (else #f)))
@@ -441,17 +451,20 @@
 ;; Locals: alist name -> renamed symbol, or name -> macro binding.
 
 (define rename-counter 0)
-(define (local-name s)
-  ;; the parser recognizes keywords and primitives by name: rename such
-  ;; locals; keep the others (readable output)
-  (if (or (core-name? s) (string-prefix? "@" (symbol->string s)))
+(define (local-name s locals)
+  ;; Rename locals that shadow core names, `@`-prefixed globals, or an
+  ;; enclosing local of the same name (ensuring distinct lexical bindings
+  ;; have distinct symbols for R7RS literal-identity comparison).
+  (if (or (core-name? s)
+          (string-prefix? "@" (symbol->string s))
+          (assq s locals))
       (begin
         (set! rename-counter (+ 1 rename-counter))
         (string->symbol (format #f "~a%~a" s rename-counter)))
       s))
 
 (define (bind-locals syms locals)
-  (fold (lambda (s l) (acons s (local-name s) l)) locals syms))
+  (fold (lambda (s l) (acons s (local-name s l) l)) locals syms))
 
 ;; identifier -> binding, or a symbol for a local variable, or #f
 (define (lookup s env locals)
@@ -494,23 +507,86 @@
            (else (binding-value b))))
         ((macro) (lib-error "syntax ~a used as a variable" s)))))))
 
+;; Normalize a macro spec whose `syntax-rules` head may be a hygienic alias
+;; introduced by a macro-defining macro.
+(define (parse-lib-macro-spec spec env locals)
+  (if (and (pair? spec)
+           (eq? (keyword-of (car spec) env locals) 'syntax-rules))
+      (parse-macro-spec (cons 'syntax-rules (cdr spec)) identity)
+      (lib-error "bad syntax-rules spec: ~a" spec)))
+
+(define (bind-local-macros k names specs env locals)
+  (let ((l2 (fold (lambda (n s l)
+                    (acons n (macro-binding
+                              (parse-lib-macro-spec s env locals) env
+                              (if (eq? k 'letrec-syntax) '() locals))
+                           l))
+                  locals names specs)))
+    ;; letrec-syntax: the macros see each other
+    (when (eq? k 'letrec-syntax)
+      (for-each (lambda (n)
+                  (let ((b (assq-ref l2 n)))
+                    (set-cdr! (assq n l2)
+                              (macro-binding (binding-value b) env l2))))
+                names))
+    l2))
+
 ;; Expand one macro use; template identifiers become aliases bound in the
-;; macro's definition environment.  Unbound template identifiers (such as
-;; binder names passed to helper macros, e.g. SRFI-26 cut/cute) get one fresh
-;; symbol per expansion so distinct steps never collide; any real unbound
-;; reference is still caught by `resolve-id'.
+;; macro's definition environment, and literals match by lexical binding
+;; identity (R7RS 4.3.2).
 (define fresh-template-counter 0)
-(define (expand-macro b form)
-  (let ((out ((binding-value b) (cdr form)))
-        (fresh '()))
+(define (expand-macro b form use-env use-locals)
+  (let* ((def-env (binding-env b))
+         (def-locals (binding-locals b))
+         (lit-match?
+          (lambda (pat expr)
+            (and (symbol? expr)
+                 (let ((b1 (lookup pat def-env def-locals))
+                       (b2 (lookup expr use-env use-locals)))
+                   (cond
+                    ((and (not b1) (not b2))
+                     (eq? (fresh-orig pat) (fresh-orig expr)))
+                    ((and b1 b2)
+                     (same-binding? b1 b2))
+                    (else #f))))))
+         (out (parameterize ((current-literal-match? lit-match?)
+                             (current-expand-in-library? #t)
+                             (current-core-keyword?
+                              (lambda (s kw)
+                                (eq? (keyword-of s def-env def-locals) kw))))
+                ((binding-value b) (cdr form))))
+         (fresh '()))
     (define (fresh-sym s)
       (or (assq-ref fresh s)
           (begin
             (set! fresh-template-counter (+ 1 fresh-template-counter))
             (let ((g (string->symbol (format #f "~a$~a" s fresh-template-counter))))
+              (hash-set! *fresh-orig* g (fresh-orig s))
               (set! fresh (cons (cons s g) fresh))
               g))))
-    (aliasize out (binding-env b) (binding-locals b) fresh-sym)))
+    (aliasize out def-env def-locals fresh-sym)))
+
+(define (aliasize-qq x depth env locals fresh-sym)
+  (match x
+    (('unquote e)
+     (list 'unquote
+           (if (= depth 1)
+               (aliasize e env locals fresh-sym)
+               (aliasize-qq e (- depth 1) env locals fresh-sym))))
+    (('unquote-splicing e)
+     (list 'unquote-splicing
+           (if (= depth 1)
+               (aliasize e env locals fresh-sym)
+               (aliasize-qq e (- depth 1) env locals fresh-sym))))
+    (('quasiquote e)
+     (list 'quasiquote (aliasize-qq e (+ depth 1) env locals fresh-sym)))
+    ((a . d)
+     (cons (aliasize-qq a depth env locals fresh-sym)
+           (aliasize-qq d depth env locals fresh-sym)))
+    ((? vector? v)
+     (list->vector (map (lambda (e) (aliasize-qq e depth env locals fresh-sym))
+                        (vector->list v))))
+    (else x)))
 
 (define (aliasize x env locals fresh-sym)
   (match x
@@ -520,7 +596,19 @@
         ((symbol? b) b) ; a local variable of the definition site
         ((not b) (fresh-sym s))
         (else (make-alias b)))))
-    (('quote _) x)
+    ((head d)
+     (=> fail)
+     (let ((kw (match head
+                 (('%%toplevel-ref (? symbol? s)) (keyword-of s env locals))
+                 ((? symbol? s) (keyword-of s env locals))
+                 (else #f))))
+       (case kw
+         ((quote)
+          (list (aliasize head env locals fresh-sym) d))
+         ((quasiquote)
+          (list (aliasize head env locals fresh-sym)
+                (aliasize-qq d 1 env locals fresh-sym)))
+         (else (fail)))))
     ((a . d) (cons (aliasize a env locals fresh-sym)
                    (aliasize d env locals fresh-sym)))
     ((? vector? v) (list->vector (map (lambda (e) (aliasize e env locals fresh-sym))
@@ -556,7 +644,7 @@
     (let ((head (car x)))
       (cond
        ((macro-of head env locals)
-        => (lambda (b) (rx (expand-macro b x) env locals)))
+        => (lambda (b) (rx (expand-macro b x env locals) env locals)))
        ((and (eq? head 'cond-expand) (not (assq 'cond-expand locals)))
         (let ((body (cond-expand-select (cdr x))))
           (cond ((null? body) #f)
@@ -579,14 +667,6 @@
    ((pair? l) (cons (f (car l)) (map-improper f (cdr l))))
    (else (f l))))
 
-(define (else? s env locals)
-  (and (symbol? s) (not (assq s locals))
-       (or (eq? s 'else) (eq? (keyword-of s env locals) 'else))))
-
-(define (arrow? s env locals)
-  (and (symbol? s) (not (assq s locals))
-       (or (eq? s '=>) (eq? (keyword-of s env locals) '=>))))
-
 (define (rx-special k x env locals)
   (define (r e) (rx e env locals))
   (match (cons k (cdr x))
@@ -601,10 +681,6 @@
      `(set! ,(resolve-id v env locals) ,(r e)))
     (('if . es) `(if ,@(map r es)))
     (('begin . es) `(begin ,@(map r es)))
-    (('and . es) `(and ,@(map r es)))
-    (('or . es) `(or ,@(map r es)))
-    (('when t . es) `(when ,(r t) ,@(rx-body es env locals)))
-    (('unless t . es) `(unless ,(r t) ,@(rx-body es env locals)))
     (('let (? symbol? name) ((vs es) ...) body ...)
      (let* ((l1 (bind-locals (list name) locals))
             (l2 (bind-locals vs l1)))
@@ -615,65 +691,23 @@
      (let ((l2 (bind-locals vs locals)))
        `(let ,(map (lambda (v e) (list (assq-ref l2 v) (r e))) vs es)
           ,@(rx-body body env l2))))
-    (('let* ((vs es) ...) body ...)
-     (let lp ((vs vs) (es es) (l locals) (out '()))
-       (if (null? vs)
-           `(let* ,(reverse out) ,@(rx-body body env l))
-           (let ((l2 (bind-locals (list (car vs)) l)))
-             (lp (cdr vs) (cdr es) l2
-                 (cons (list (assq-ref l2 (car vs)) (rx (car es) env l))
-                       out))))))
     (((and kw (or 'letrec 'letrec*)) ((vs es) ...) body ...)
      (let ((l2 (bind-locals vs locals)))
        `(,kw ,(map (lambda (v e) (list (assq-ref l2 v) (rx e env l2))) vs es)
              ,@(rx-body body env l2))))
-    (('do ((vs inits steps ...) ...) (test res ...) body ...)
-     (let ((l2 (bind-locals vs locals)))
-       `(do ,(map (lambda (v i s)
-                    `(,(assq-ref l2 v) ,(r i) ,@(map (lambda (e) (rx e env l2)) s)))
-                  vs inits steps)
-            (,(rx test env l2) ,@(map (lambda (e) (rx e env l2)) res))
-          ,@(map (lambda (e) (rx e env l2)) body))))
-    (('cond clauses ...)
-     `(cond
-       ,@(map (lambda (c)
-                (match c
-                  (((? (lambda (s) (else? s env locals))) es ...)
-                   `(else ,@(map r es)))
-                  ((t (? (lambda (s) (arrow? s env locals))) f)
-                   `(,(r t) => ,(r f)))
-                  ((t es ...) `(,(r t) ,@(map r es)))
-                  (else (lib-error "bad cond clause ~a" c))))
-              clauses)))
-    (('case key clauses ...)
-     `(case ,(r key)
-        ,@(map (lambda (c)
-                 (match c
-                   (((? (lambda (s) (else? s env locals)))
-                     (? (lambda (s) (arrow? s env locals))) f)
-                    `(else => ,(r f)))
-                   (((? (lambda (s) (else? s env locals))) es ...)
-                    `(else ,@(map r es)))
-                   (((ds ...) (? (lambda (s) (arrow? s env locals))) f)
-                    `(,ds => ,(r f)))
-                   (((ds ...) es ...) `(,ds ,@(map r es)))
-                   (else (lib-error "bad case clause ~a" c))))
-               clauses)))
     (((or 'let-syntax 'letrec-syntax) ((names specs) ...) body ...)
-     (let ((l2 (fold (lambda (n s l)
-                       (acons n (macro-binding
-                                 (parse-macro-spec s identity) env
-                                 (if (eq? k 'letrec-syntax) '() locals))
-                              l))
-                     locals names specs)))
-       ;; letrec-syntax: the macros see each other
-       (when (eq? k 'letrec-syntax)
-         (for-each (lambda (n)
-                     (let ((b (assq-ref l2 n)))
-                       (set-cdr! (assq n l2)
-                                 (macro-binding (binding-value b) env l2))))
-                   names))
-       `(let () ,@(rx-body body env l2))))
+     (let* ((l2 (bind-local-macros k names specs env locals))
+            (expanded (rx-body body env l2)))
+       (cond
+        ((null? expanded) #f)
+        ((and (null? (cdr expanded))
+              (not (and (pair? (car expanded))
+                        (memq (caar expanded) '(define define*)))))
+         (car expanded))
+        ((any (lambda (f) (and (pair? f) (memq (car f) '(define define*))))
+              expanded)
+         `(let () ,@expanded))
+        (else `(begin ,@expanded)))))
     (((or 'define 'define* 'define-learn 'define-syntax 'define-record-type) . _)
      (lib-error "definition in expression context: ~a" x))
     (((or 'cons 'list 'vector) . es) `(,k ,@(map r es)))
@@ -693,20 +727,27 @@
     ((a . b) (cons (rx-qq a depth env locals) (rx-qq b depth env locals)))
     (else d)))
 
-;; Head form of a body item after macro expansion and begin splicing.
-;; -> list of forms
+;; Head form of a body item after macro expansion, begin splicing, and
+;; let-syntax / letrec-syntax splicing (R7RS 4.3.1 / 5.3).
+;; -> list of (form . locals)
 (define (expand-heads forms env locals)
   (append-map
    (lambda (f)
-     (let lp ((f f))
+     (let lp ((f f) (l locals))
        (cond
-        ((and (pair? f) (macro-of (car f) env locals))
-         => (lambda (b) (lp (expand-macro b f))))
-        ((and (pair? f) (eq? (keyword-of (car f) env locals) 'begin))
-         (expand-heads (cdr f) env locals))
-        ((and (pair? f) (eq? (car f) 'cond-expand) (not (assq 'cond-expand locals)))
-         (expand-heads (cond-expand-select (cdr f)) env locals))
-        (else (list f)))))
+        ((and (pair? f) (macro-of (car f) env l))
+         => (lambda (b) (lp (expand-macro b f env l) l)))
+        ((and (pair? f) (eq? (keyword-of (car f) env l) 'begin))
+         (expand-heads (cdr f) env l))
+        ((and (pair? f) (memq (keyword-of (car f) env l) '(let-syntax letrec-syntax)))
+         (match f
+           ((kw ((names specs) ...) body ...)
+            (let ((l2 (bind-local-macros (keyword-of kw env l) names specs env l)))
+              (expand-heads body env l2)))
+           (else (lib-error "bad ~a form: ~a" (car f) f))))
+        ((and (pair? f) (eq? (car f) 'cond-expand) (not (assq 'cond-expand l)))
+         (expand-heads (cond-expand-select (cdr f)) env l))
+        (else (list (cons f l))))))
    forms))
 
 (define (define-target f env locals)
@@ -720,33 +761,44 @@
      (list name))
     (else #f)))
 
-;; A lambda body: internal definitions (also from macros) and expressions.
+;; A lambda body: internal definitions (also from macros and spliced
+;; let-syntax/letrec-syntax) and expressions.
 (define (rx-body forms env locals)
-  (let* ((fs (expand-heads forms env locals))
-         ;; local macros first, in order
-         (locals
-          (fold (lambda (f l)
-                  (if (and (pair? f)
-                           (eq? (keyword-of (car f) env l) 'define-syntax))
-                      (match f
-                        ((_ name spec)
-                         (acons name (macro-binding (parse-macro-spec spec identity)
-                                                    env l)
-                                l)))
-                      l))
-                locals fs))
-         (fs (remove (lambda (f)
-                       (and (pair? f)
-                            (eq? (keyword-of (car f) env locals) 'define-syntax)))
-                     fs))
-         (names (append-map (lambda (f) (or (define-target f env locals) '()))
-                            fs))
-         (l2 (bind-locals names locals)))
-    (map (lambda (f)
-           (if (define-target f env l2)
-               (rx-define f env l2 (lambda (n) (assq-ref l2 n)))
-               (rx f env l2)))
-         fs)))
+  (let* ((items
+          (let lp ((xs (expand-heads forms env locals))
+                   (cur-macros '())
+                   (out '()))
+            (if (null? xs)
+                (reverse out)
+                (let* ((f (caar xs))
+                       (l (append cur-macros (cdar xs))))
+                  (cond
+                   ((and (pair? f) (macro-of (car f) env l))
+                    => (lambda (b)
+                         (lp (append (expand-heads (list (expand-macro b f env l))
+                                                   env l)
+                                     (cdr xs))
+                             cur-macros out)))
+                   ((and (pair? f) (eq? (keyword-of (car f) env l) 'define-syntax))
+                    (match f
+                      ((_ name spec)
+                       (let ((b (macro-binding
+                                 (parse-lib-macro-spec spec env l) env l)))
+                         (lp (cdr xs) (acons name b cur-macros) out)))
+                      (else (lib-error "bad define-syntax ~a" f))))
+                   (else
+                    (lp (cdr xs) cur-macros (cons (cons f l) out))))))))
+         (names (append-map (lambda (item)
+                              (or (define-target (car item) env (cdr item)) '()))
+                            items))
+         (var-bindings (take (bind-locals names locals) (length names))))
+    (map (lambda (item)
+           (let* ((f (car item))
+                  (l (append var-bindings (cdr item))))
+             (if (define-target f env l)
+                 (rx-define f env l (lambda (n) (assq-ref var-bindings n)))
+                 (rx f env l))))
+         items)))
 
 ;; (define name e) / (define (name . formals) body ...): name -> new-name
 (define (rx-define f env locals name->new)
@@ -772,30 +824,49 @@
 ;; Process top-level forms in env; definitions become globals "@tag/name".
 (define (process-toplevel forms env tag dir)
   ;; pass 1: expand heads, register definitions and macros in order
+  ;; Each item is (form . locals) so spliced let-syntax/letrec-syntax scopes
+  ;; stay attached to their enclosed forms through pass 2.
   (define items
-    (let lp ((fs forms) (out '()))
+    (let lp ((fs (map (lambda (f) (cons f '())) forms)) (out '()))
       (if (null? fs)
           (reverse out)
-          (let ((f (car fs)))
+          (let* ((f (caar fs))
+                 (l (cdar fs))
+                 (rest (cdr fs)))
             (cond
-             ((and (pair? f) (macro-of (car f) env '()))
-              => (lambda (b) (lp (cons (expand-macro b f) (cdr fs)) out)))
-             ((and (pair? f) (eq? (keyword-of (car f) env '()) 'begin))
-              (lp (append (cdr f) (cdr fs)) out))
+             ((and (pair? f) (macro-of (car f) env l))
+              => (lambda (b)
+                   (lp (cons (cons (expand-macro b f env l) l) rest) out)))
+             ((and (pair? f) (eq? (keyword-of (car f) env l) 'begin))
+              (lp (append (map (lambda (e) (cons e l)) (cdr f)) rest) out))
+             ((and (pair? f) (memq (keyword-of (car f) env l)
+                                   '(let-syntax letrec-syntax)))
+              (match f
+                ((kw ((names specs) ...) body ...)
+                 (let ((l2 (bind-local-macros (keyword-of kw env l)
+                                              names specs env l)))
+                   (lp (append (map (lambda (e) (cons e l2)) body) rest) out)))
+                (else (lib-error "bad ~a form: ~a" (car f) f))))
              ((and (pair? f) (memq (car f) '(include include-ci)))
-              (lp (append (read-includes (cdr f) dir) (cdr fs)) out))
+              (lp (append (map (lambda (e) (cons e l))
+                               (read-includes (cdr f) dir))
+                          rest)
+                  out))
              ((and (pair? f) (eq? (car f) 'cond-expand))
-              (lp (append (cond-expand-select (cdr f)) (cdr fs)) out))
+              (lp (append (map (lambda (e) (cons e l))
+                               (cond-expand-select (cdr f)))
+                          rest)
+                  out))
              ((and (pair? f) (eq? (car f) 'import))
               (lib-error "import must come first: ~a" f))
-             ((and (pair? f) (eq? (keyword-of (car f) env '()) 'define-syntax))
+             ((and (pair? f) (eq? (keyword-of (car f) env l) 'define-syntax))
               (match f
                 ((_ (? symbol? name) spec)
                  (env-set! env name
-                           (macro-binding (parse-macro-spec spec identity) env '()))
-                 (lp (cdr fs) out))
+                           (macro-binding (parse-lib-macro-spec spec env l) env l))
+                 (lp rest out))
                 (else (lib-error "bad define-syntax ~a" f))))
-             ((and (pair? f) (eq? (keyword-of (car f) env '()) 'define-learn))
+             ((and (pair? f) (eq? (keyword-of (car f) env l) 'define-learn))
               (match f
                 ((_ (? symbol? name) spec)
                  (let ((old (env-ref env name)))
@@ -806,24 +877,26 @@
                        (def-id (make-alias (core-binding 'define)))
                        (ref-id (make-alias (core-binding '%learn-ref))))
                    (env-set! env name (var-binding (global-name tag name)))
-                   (lp (cdr fs) (cons `(,def-id ,name (,ref-id ,idx)) out))))
+                   (lp rest (cons (cons `(,def-id ,name (,ref-id ,idx)) l) out))))
                 (else (lib-error "bad define-learn ~a" f))))
-             ((define-target f env '())
+             ((define-target f env l)
               => (lambda (n)
                    (let ((old (env-ref env (car n))))
                      (when (and old (eq? (binding-kind old) 'var)
                                 (eq? (binding-value old) (global-name tag (car n))))
                        (lib-error "~a is defined twice" (car n))))
                    (env-set! env (car n) (var-binding (global-name tag (car n))))
-                   (lp (cdr fs) (cons f out))))
-             (else (lp (cdr fs) (cons f out))))))))
+                   (lp rest (cons (cons f l) out))))
+             (else (lp rest (cons (cons f l) out))))))))
   ;; pass 2: resolve
   (for-each
-   (lambda (f)
-     (emit!
-      (if (define-target f env '())
-          (rx-define f env '() (lambda (n) (global-name tag n)))
-          (rx f env '()))))
+   (lambda (item)
+     (let ((f (car item))
+           (l (cdr item)))
+       (emit!
+        (if (define-target f env l)
+            (rx-define f env l (lambda (n) (global-name tag n)))
+            (rx f env l)))))
    items))
 
 (define (read-includes files dir)
@@ -905,6 +978,7 @@
   (set! *output* '())
   (hash-clear! *libraries*)
   (hash-clear! *aliases*)
+  (hash-clear! *fresh-orig*)
   (hash-clear! *inline-rules*)
   (parameterize ((program-dir (dirname filename))
                  (current-library-name 'main))

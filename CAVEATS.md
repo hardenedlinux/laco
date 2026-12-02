@@ -12,39 +12,45 @@ to be reconstructed from scratch next time it's relevant.
 - **Free identifiers in a template resolve against the definition site**,
   not wherever the expansion happens to land lexically (`laco/ast.scm`'s
   `toplevel-ref` node, `laco/parser.scm`'s `%%toplevel-ref` recognition,
-  `laco/cps.scm`'s handling in `ast->cps`/`alpha-renaming`).
+  `laco/cps.scm`'s handling in `ast->cps`/`alpha-renaming`, and
+  `laco/library.scm`'s alias-based definition-site binding resolution,
+  including core keywords and enclosing-function locals in R7RS library mode).
 - **Template-introduced bindings are hygienically renamed** to fresh,
-  per-expansion-unique symbols, including correctly-independent renaming
-  across separate ellipsis repetitions (`laco/macro.scm`,
-  `hygienic-transform` and friends).
-- **`let-syntax`/`letrec-syntax` local macros** get the same free-identifier
-  protection as top-level macros, *for identifiers that ultimately resolve
-  to a toplevel/global binding* (see explicit scope cut below).
-- **Ellipsis repetition depth is statically derived from the pattern**
-  (`collect-pattern-depth`, `validate-depth-table!`), replacing the older
-  runtime "does this look like a list" heuristic.
+  per-expansion-unique symbols (`lambda`, `lambda*`, `let`, named `let`,
+  `let*`, `letrec`, `letrec*`, `do`, `define`, `define*`, `define-syntax`,
+  `let-syntax`, `letrec-syntax`), including independent renaming across
+  ellipsis repetitions, `quasiquote` unquotes, and shared private
+  definitions inside `begin`.
+- **R7RS-small (section 4.3) `syntax-rules` completeness:** constant datum
+  patterns (`equal?`), custom ellipsis identifiers, literal `_` and
+  `<ellipsis>`, ellipsis escaping `(<ellipsis> <template>)` for
+  macro-defining macros, top-level dotted patterns, vector and improper-list
+  templates with ellipses, mixed-depth nested ellipses and consecutive
+  flattening ellipses (`x ... ...`), single-template rules, and splicing
+  `let-syntax`/`letrec-syntax` at top-level and internal bodies (in library
+  mode).
+- **Lexical binding-identity matching for `literals` (R7RS 4.3.2) in
+  library mode:** `laco/library.scm` supplies `current-literal-match?` using
+  definition-site vs use-site binding lookup (supporting shadowed `else`/`=>`,
+  renamed auxiliary syntax on import, and macro-to-macro literal forwarding).
+- **Derived expressions as standard R7RS macros (sections 5.5 and 7.3):**
+  `when`, `unless`, `and`, `or`, `cond`, `case`, `let*`, `do`, and
+  `define-record-type` are implemented as `syntax-rules` macros (exported by
+  `(scheme base)` and pre-registered for legacy mode); `let` (including named
+  `let`), `letrec`, and `letrec*` remain core forms.
 
 ## Macro hygiene: explicitly out of scope, not attempted
 
 - **No `syntax-case` / mark-and-wrap syntax-object system.** The current
-  approach (raw s-expression rewriting with an explicit rename
-  environment) is deliberately simpler and was judged sufficient. Revisit
-  only if a concrete need for non-`syntax-rules` macros (`er-macro-
-  transformer`-style, etc.) shows up.
-- **`literals` in a `syntax-rules` pattern (e.g. `cond`'s `else`) are
-  matched by symbol spelling, not by binding identity.** R7RS technically
-  requires the latter. A call site that locally shadows a literal name
-  (e.g. `(let ((else #f)) (cond (else 1)))`) will still be treated as
-  matching the literal. Fixing this would require scope-tracking during
-  macro expansion, before CPS conversion establishes real lexical scope —
-  judged not worth the added complexity given how rarely user code
-  actually shadows a `syntax-rules` literal.
-- **`let-syntax`/`letrec-syntax` templates cannot close over local
-  variables of the function they were defined in.** Only free identifiers
-  that resolve to a toplevel/global binding are protected. Resolving
-  against enclosing-function locals would need a "resolve as of this
-  historical lexical environment" capability that the compiler doesn't
-  have today. Not attempted.
+  approach (s-expression rewriting with hygienic binder renaming and
+  `laco/library.scm`'s alias table) covers R7RS-small `syntax-rules`
+  directly and stays compact. Revisit only if a concrete need for
+  non-`syntax-rules` macros (`syntax-case` / `er-macro-transformer`) or
+  nested macro-generating-macro local literal shadowing shows up.
+- **Legacy (non-library) mode limitations:** without `(laco library)`'s
+  lexical environment tracking, legacy scripts still match `literals` by
+  symbol spelling and do not let `let-syntax` close over enclosing-function
+  locals; R7RS library programs (`import` / `define-library`) have both.
 
 ## Related bug found and fixed during this work
 
