@@ -23,6 +23,7 @@
   #:use-module (laco env)
   #:use-module (laco parser)
   #:use-module (laco pass)
+  #:use-module (laco pass func-inline)
   #:use-module (laco pass known-lambda-lifting)
   #:use-module (laco cps)
   #:use-module (laco ast)
@@ -130,7 +131,6 @@ Options:
      normalize
      useless-constant
      effect-analysis
-     dead-function-elimination
      fold-constant
      (constant-propagation 2)
      useless-cont
@@ -180,8 +180,26 @@ Options:
     (set! main1 (do-high-level cexpr))
     ;; Whole-program known-call + non-escaping lambda lifting (eliminates
     ;; heap closures for named-let / do / local helper loops before lowering).
-    (let ((main2 (known-lambda-lift-program! main1)))
-      ;; Phase B: lower every global (including newly lifted loops), then main.
+    (let* ((main2 (known-lambda-lift-program! main1))
+           ;; Whole-program tier-aware multi-site direct-call inlining.
+           (main3 (inline-program! main2))
+           (main4 #f))
+      ;; Phase A4: second high-level cleanup round on procedures and main to
+      ;; fold constants and branches exposed by lifting and inlining.
+      (parameterize ((current-kont 'global)
+                     (is-top? #t))
+        (for-each
+         (lambda (f)
+           (let ((e (top-level-ref f)))
+             (when (and e (lambda/k? e))
+               (parameterize ((current-def f))
+                 (top-level-set! f (do-high-level e))))))
+         (sorted-globals)))
+      (set! main4 (do-high-level main3))
+      ;; Prune top-level procedures rendered unreachable (e.g. fully inlined
+      ;; wrappers and unused library/default helpers) before lowering.
+      (prune-unreachable-globals! main4)
+      ;; Phase B: lower every remaining global and main.
       (parameterize ((current-kont 'global)
                      (is-top? #t))
         (for-each
@@ -191,7 +209,7 @@ Options:
                (parameterize ((current-def f))
                  (top-level-set! f (do-lowering e))))))
          (sorted-globals)))
-      (do-lowering main2))))
+      (do-lowering main4))))
 
 (define (lir-optimize lexpr)
   (define (do-optimize lexpr)

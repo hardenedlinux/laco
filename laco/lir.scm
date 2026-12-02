@@ -300,10 +300,11 @@
          (queue-slots (env-bindings env))))
 
 ;; Does a CPS expression used as a statement leave a value on the stack?
-;; Assignments consume theirs; calls in tail position do not return here.
+;; Local/free assignments consume theirs; global assignment (`K_GLOBAL_SET')
+;; leaves one value on the stack; calls in tail position do not return here.
 (define (leaves-value? e)
   (match e
-    ((? assign/k?) #f)
+    (($ assign/k _ v _) (gvar? v))
     ((? seq/k?) (and (not (null? (seq/k-exprs e)))
                      (leaves-value? (last (seq/k-exprs e)))))
     (($ app/k _ f _) (not (or (is-tail-call? e) (is-proper-tail-recursion? e))))

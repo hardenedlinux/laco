@@ -196,8 +196,8 @@
 (define-typed-record bind-special-form/k (parent cps)
   (fields
    (var id?)
-   (value cps?)
-   (body cps?)))
+   (value valid-expr?)
+   (body valid-expr?)))
 
 (define-typed-record letval/k (parent bind-special-form/k))
 (define* (new-letval/k var value body #:key (kont prim:return)

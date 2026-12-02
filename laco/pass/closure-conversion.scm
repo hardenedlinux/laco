@@ -99,7 +99,7 @@
       (let ((l? (or in-lambda? (eq? (car e) 'lambda))))
         (walk (car e) l?)
         (walk (cdr e) l?)))))
-  (and (<= count 1) (not under-lambda?)))
+  (and (= count 1) (not under-lambda?)))
 
 ;; inside the body of a function (a frame of its own)
 (define in-function? (make-parameter #f))

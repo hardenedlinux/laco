@@ -40,6 +40,27 @@
 (define *int->int*
   '(+ - * /))
 
+(define *int-cmp-impl*
+  `((= . ,=) (< . ,<) (> . ,>) (<= . ,<=) (>= . ,>=)))
+
+;; Animula VM encodes exact integers as signed 32-bit and rationals as
+;; signed 16-bit numerator/denominator; leave overflowing or div-by-zero
+;; operations unfolded so the VM raises its defined runtime error.
+(define (representable-number-constant? c)
+  (and (constant? c)
+       (let ((t (constant-type c))
+             (v (constant-val c)))
+         (case t
+           ((integer) (and (exact-integer? v) (<= -2147483648 v 2147483647)))
+           ((rational) (and (<= -32768 (numerator v) 32767)
+                            (<= -32768 (denominator v) 32767)))
+           (else #t)))))
+
+(define (div-by-zero? p al)
+  (and (eq? (primitive-name p) '/)
+       (pair? al)
+       (any (lambda (x) (zero? (constant-val (constant/k-value x)))) (cdr al))))
+
 (define *preds*
   '(number? symbol? keyword? procedure? primitive?
             boolean? char? integer? rational? real? complex?))
@@ -96,8 +117,22 @@
      (let ((al (map delta args)))
        ;; TODO: Add more patterns
        (cond
-        ((and (every cps-integer? al) (is-prim:int->int? p))
-         (new-constant/k (prim-apply p al)))
+        ((and (every cps-integer? al) (is-prim:int->int? p)
+              (not (div-by-zero? p al)))
+         (let ((res (prim-apply p al)))
+           (if (representable-number-constant? res)
+               (new-constant/k res)
+               (begin
+                 (app/k-args-set! expr al)
+                 expr))))
+        ((and (= 2 (length al)) (every cps-integer? al)
+              (assq-ref *int-cmp-impl* (primitive-name p)))
+         => (lambda (cmp)
+              (new-constant/k
+               (gen-constant
+                (and (cmp (constant-val (constant/k-value (car al)))
+                          (constant-val (constant/k-value (cadr al))))
+                     #t)))))
         ((and (is-prim:pred? p) (= 1 (length al)) (constant/k? (car al))
               (assq-ref *pred-impl* (primitive-name p)))
          => (lambda (pred)

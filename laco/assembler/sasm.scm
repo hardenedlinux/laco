@@ -81,7 +81,9 @@
    ((and (>= i 0) (< i 16))
     (single-encode 0 i))
    ((and (>= i 16) (< i 32))
-    (single-encode 1 i))
+    (single-encode 1 (- i 16)))
+   ((and (>= i 32) (< i 288))
+    (double-encode #b0001 (- i 32)))
    (else (throw 'laco-error local "Invalid offset `~a'!" i))))
 
 (define-public (call-local name i keep?)

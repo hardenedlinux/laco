@@ -248,12 +248,50 @@
      expr)
     (else expr)))
 
+;; Pure primitives whose single-use call can be safely substituted in CBV
+;; beta-reduction without dropping, duplicating, or reordering side effects.
+(define *pure-beta-prims*
+  '(+ - * / = < > <= >= eq? eqv? equal? not
+    car cdr null? pair? list? vector? bytevector? string? char? symbol?
+    number? integer? rational? real? complex? exact? inexact? boolean?
+    procedure? primitive? keyword?
+    vector-ref vector-length string-ref string-length
+    bytevector-u8-ref bytevector-length
+    char->integer integer->char
+    quotient remainder modulo gcd lcm floor ceiling truncate round
+    floor-quotient floor-remainder truncate-quotient truncate-remainder
+    numerator denominator expt sqrt exact-integer-sqrt))
+
+(define (pure-prim-app? e)
+  (match e
+    (($ app/k _ ($ primitive _ pname _ _ _) args)
+     (and (memq pname *pure-beta-prims*)
+          (every (lambda (a)
+                   (or (constant/k? a) (id? a) (primitive? a) (pure-prim-app? a)))
+                 args)))
+    (else #f)))
+
+(define (safe-beta-args? params args body)
+  (and (= (length params) (length args))
+       (not (params-has-effect? params))
+       (let ((refs (all-ref-vars body)))
+         (every (lambda (p a)
+                  (cond
+                   ((or (constant/k? a) (id? a) (lambda/k? a) (primitive? a)
+                        (collection/k? a) (pure-prim-app? a))
+                    #t)
+                   (else
+                    ;; Never drop an impure expression when its binder is unused
+                    ;; (e.g. `(let ((x (display ...))) body)`).
+                    (any (lambda (v) (and (id? v) (id-eq? v p))) refs))))
+                params args))))
+
 (define (beta-reduction/preserving expr)
   (match (pack-rest-args expr)
     (($ app/k _ ($ lambda/k _ params body) args)
      ;;(display "beta 0\n")
      (cond
-      ((params-has-effect? params)
+      ((not (safe-beta-args? params args body))
        (app/k-func-set! expr (beta-reduction/preserving (app/k-func expr)))
        (app/k-args-set! expr (map beta-reduction/preserving args))
        expr)
