@@ -1,5 +1,5 @@
 ;;  -*-  indent-tabs-mode:nil; coding: utf-8 -*-
-;;  Copyright (C) 2020-2021
+;;  Copyright (C) 2020-2026
 ;;      "Mu Lei" known as "NalaGinrut" <mulei@gnu.org>
 ;;  Laco is free software: you can redistribute it and/or modify
 ;;  it under the terms of the GNU General Public License published
@@ -24,175 +24,140 @@
   #:use-module (srfi srfi-1)
   #:use-module (ice-9 match))
 
-;; TCO has to be put before closure-converion, otherwise, the func name of app/k
-;; would be converted to the offset of the frame, then we lose the information to
-;; detect the proper-tail-recursion.
+;; Proper Tail Call / Proper Tail Recursion detection in CPS.
+;;
+;; Must run before closure-conversion (while function names and continuation
+;; parameters are still explicit ids, before frame offsets replace them).
+;;
+;; In call-by-value CPS, a user function has the shape
+;;   (lambda/k #:kont fk (fk a1 ... an) body)
+;; where its first parameter `fk` equals `(cps-kont lam)`.  Join and binding
+;; continuations (`letcont/k` values and inline call continuations) execute in
+;; the enclosing user function's activation frame and therefore inherit its
+;; `current-fn-kont` and `current-def`.
+;;
+;; An application `(f k_arg a1 ...)` in tail position (`tail-body? = #t`) is a
+;; proper tail call iff `k_arg` is `current-fn-kont` (not a newly constructed
+;; continuation and not top-level `prim:return`):
+;;   - if `f` names `current-def`, tag it `proper-tail-recursion` (*tail-rec*);
+;;   - otherwise, tag it `tail-call` (*tail-call*), enabling O(1)-stack mutual
+;;     tail recursion and cross-function tail calls.
 
 (define (no-proc-in-list? lst)
   (every (lambda (e)
            (not (or (lambda/k? e) (letfun/k? e) (closure/k? e))))
          lst))
 
-(define (is-global-defined-func)
-  (eq? (current-kont 'global)))
+(define (user-function-lambda? lam)
+  (and (lambda/k? lam)
+       (let ((fargs (lambda/k-args lam)))
+         (and (pair? fargs)
+              (kont-eq? (car fargs) (cps-kont lam))))))
 
-(define inside-closure? (make-parameter #f))
+;; Continuation parameter of the enclosing user function, or #f at top level.
+(define current-fn-kont (make-parameter #f))
 
 (define* (tco expr #:optional (tail-body? #f))
-  (define (tag-tail-call! exprs)
-    (when (not (null? exprs))
-      (let* ((len (1- (length exprs)))
-             (tail (car (list-tail exprs len))))
-        `(,@(map tco (list-head exprs len))
-          ,(match tail
-             (($ app/k ($ cps _ kont _ _) f (k _ ...))
-              (=> failed!)
-              (cond
-               ((and tail-body?
-                     ;; NOTE: tail-call must be the leaf node
-                     (no-proc-in-list? (app/k-args tail))
-                     (not (kont-eq? k prim:return)) (kont-eq? kont k)
-                     (not (inside-closure?))
-                     (not (is-ptc? (cps->name f))))
-                (cps-property-set! tail 'tail-call #t)
-                (tco tail #t))
-               (else (failed!))))
-             (else (tco tail)))))))
-  ;;(pk "expr" (cps->expr expr))
   (match expr
-    (($ lambda/k _ _ (or ($ app/k _ k2 args) ($ seq/k _ (($ app/k _ k2 args)))))
-     (let* ((e (match (lambda/k-body expr)
-                 ((? app/k? a) a)
-                 (($ seq/k _ ((? app/k? a))) a)
-                 (else (throw 'laco-error 'tco
-                              "Invalid body pattern `~a'!"
-                              (cps->expr (lambda/k-body expr))))))
-            (tail? (or (kont-eq? (cps-kont expr) k2)
-                       ;; (lambda (k args ...) (f k ...)): f gets this
-                       ;; function's own continuation, so the call is in
-                       ;; tail position.  As a normal call its result was
-                       ;; dropped and the wrong value returned.
-                       (and (pair? args)
-                            (kont-eq? (cps-kont expr) (car args))
-                            (not (kont-eq? (car args) prim:return))
-                            (not (primitive? k2))))))
-       ;; CASE: (lambda (k args ...) (k ...)) -> tail-call
-       (when (and tail? (not (is-ptc? (cps->name e)))
-                  ;; NOTE: tail-call must be the leaf node
-                  (no-proc-in-list? args)
-                  (not (inside-closure?)))
-         (cps-property-set! e 'tail-call #t))
-       (cond
-        ((closure-was-named-let? expr)
-         => (lambda (def)
-              (let ((renamed-def (after-rename def)))
-                (parameterize ((current-def renamed-def))
-                  ;; (pk "-----000000000000000" def renamed-def)
-                  ;; (read)
-                  (lambda/k-body-set! expr (tco e #t))))))
-        (else
-         (lambda/k-body-set! expr (tco e tail?))))
-       expr))
-    (($ lambda/k _ _ body)
-     (=> failed!)
+    (($ lambda/k ($ cps _ kont _ _) fargs body)
      (cond
-      ((closure-was-named-let? expr)
-       => (lambda (def)
-            (let ((renamed-def (after-rename def)))
-              (parameterize ((current-def renamed-def))
-                ;; (pk "-----000000000000000" def renamed-def)
-                ;; (read)
-                (lambda/k-body-set! expr (tco body #t))))))
-      ((and (seq/k? body) (not (null? (seq/k-exprs body))))
-       (let* ((el (reverse (seq/k-exprs body)))
-              (tail (car el))
-              (rest (cdr el)))
-         (seq/k-exprs-set! expr (cons (reverse (map tco rest))
-                                      (tco tail #t)))))
-      (else (lambda/k-body-set! expr (tco body #t))))
-     expr)
-    (($ seq/k _ exprs)
-     (if (and tail-body?
-              (not (inside-closure?)))
-         (seq/k-exprs-set! expr (tag-tail-call! exprs))
-         (seq/k-exprs-set! expr (map tco exprs)))
-     expr)
-    (($ app/k ($ cps _ kont _ _) f (($ seq/k _ exprs)))
-     (=> failed!)
-     (when (null? exprs)
-       (throw 'laco-error tco "BUG: empty seq/k!"))
-     (when (and tail-body?
-                (eq? (current-def) (cps->name f))
-                (not (inside-closure?))
-                (not (is-ptc? (cps->name f))))
-       (cps-property-set! expr 'tail-call #t))
-     (let ((tail (car (list-tail exprs (1- (length exprs))))))
-       (match tail
-         (($ app/k _ _ (k _ ...))
-          (cond
-           ((and (kont-eq? f kont) (kont-eq? kont k))
-            (seq/k-exprs-set! expr (map tco exprs))
-            (tco (car (app/k-args expr)) tail-body?))
-           (else (failed!))))
-         (else (failed!)))))
-    (($ app/k ($ cps _ kont _ _) f args)
-     (cond
-      ((and tail-body? (eq? (current-def) (cps->name f)))
-       ;; CASE:
-       ;; (let lp (...)
-       ;;   (lp args ...))
-       (ptc-register! (cps->name f))
-       (tag-proper-tail-recursion! expr))
-      ((and (current-def) tail-body? (kont-eq? (car args) kont))
-       ;; CASE:
-       ;; 1. tail-body
-       ;; 2. k is current-kont
-       ;; 3. (f k args ...) -> tail-call or tail-rec
-       ;; 4. (f (lambda ... g) ...) -> g is in closure, so g is not a tail-call
-       ;; NOTE: If f is not recursive, then we don't tag it for TCO to not create
-       ;;       a new stack frame, since the callee can't compute correct local-var
-       ;;       offset because the information of the callee is unknown to caller.
-       ;;       Fortunately, we can rely on function inlining to achive the same
-       ;;       optimizing to avoid a stack frame.
-       (when (eq? (current-def) (cps->name f))
-         (ptc-register! (cps->name f))
-         (tag-proper-tail-recursion! expr)))
-      ((and tail-body? (kont-eq? kont f))
-       ;; (pk "case-2" (cps->expr expr))
-       ;; CASE (k args ...) -> tail-call
-       ;; TODO: There're only limited cases that can set tail-call.
-       ;;       1. No any locals
-       ;;       2. In tail body
-       ;;(cps-property-set! expr 'tail-call #t)
-       #t))
-     (app/k-func-set! expr (tco f))
-     (app/k-args-set! expr (map tco args))
-     expr)
+      ((user-function-lambda? expr)
+       ;; Entering a user function: bind its own continuation parameter and
+       ;; (for named-let closures) its renamed self-name.
+       (let* ((fn-k (car fargs))
+              (named (closure-was-named-let? expr))
+              (def (if named (after-rename named) (current-def))))
+         (parameterize ((current-fn-kont fn-k)
+                        (current-def def))
+           (lambda/k-body-set! expr (tco body #t))))
+       expr)
+      (else
+       ;; Join or binding continuation: stays in the enclosing function's frame
+       ;; and inherits `current-fn-kont` and `current-def`.  A call inside its
+       ;; body still has to pass `current-fn-kont` to be tagged as a tail call.
+       (lambda/k-body-set! expr (tco body #t))
+       expr)))
+
     (($ letfun/k ($ bind-special-form/k _ var value body))
-     (parameterize ((current-def (id-name var))
-                    (inside-closure? #t))
-       (bind-special-form/k-value-set! expr (tco value tail-body?))
-       (bind-special-form/k-body-set! expr (tco body #t)))
+     ;; `var` is the self-name only inside `value` (the local function itself);
+     ;; `body` belongs to the enclosing function and keeps the outer
+     ;; `current-def`, `current-fn-kont`, and `tail-body?`.
+     (parameterize ((current-def (id-name var)))
+       (bind-special-form/k-value-set! expr (tco value #t)))
+     (bind-special-form/k-body-set! expr (tco body tail-body?))
      expr)
-    ((? bind-special-form/k?)
-     (bind-special-form/k-value-set! expr (tco (bind-special-form/k-value expr) tail-body?))
-     (bind-special-form/k-body-set! expr (tco (bind-special-form/k-body expr) #t))
+
+    (($ letcont/k ($ bind-special-form/k _ var value body))
+     ;; A lambda/k continuation bound by letcont/k may terminate with a tail
+     ;; call passing `current-fn-kont`; a non-lambda value (such as a seq/k
+     ;; prefix) is evaluated for effect/value and is never in tail position.
+     (bind-special-form/k-value-set!
+      expr (tco value (lambda/k? value)))
+     (bind-special-form/k-body-set! expr (tco body tail-body?))
      expr)
+
+    (($ letval/k ($ bind-special-form/k _ var value body))
+     (bind-special-form/k-value-set! expr (tco value #f))
+     (bind-special-form/k-body-set! expr (tco body tail-body?))
+     expr)
+
+    (($ seq/k _ exprs)
+     (when (not (null? exprs))
+       (let* ((prefix (drop-right exprs 1))
+              (tail (last exprs)))
+         (seq/k-exprs-set!
+          expr
+          (append (map (lambda (e) (tco e #f)) prefix)
+                  (list (tco tail tail-body?))))))
+     expr)
+
     (($ branch/k _ cnd b1 b2)
-     (branch/k-cnd-set! expr (tco cnd))
-     (branch/k-tbranch-set! expr (tco b1 #t))
-     (branch/k-fbranch-set! expr (tco b2 #t))
+     (branch/k-cnd-set! expr (tco cnd #f))
+     (branch/k-tbranch-set! expr (tco b1 tail-body?))
+     (branch/k-fbranch-set! expr (tco b2 tail-body?))
      expr)
+
     (($ assign/k _ v e)
-     ;; NOTE: The local def will definitely be converted to letrec/letrec*, so it
-     ;;       appears in the operand of assignment. We can quickly confirm if the
-     ;;       tail context is inside a closure.
-     ;; NOTE: We prevent to emit tail-call inside a closure since it's a little hard
-     ;;       to confirm if it's a leaf. But PTC is relatively easier to emit from
-     ;;       a closure.
-     (parameterize ((inside-closure? #f))
-       (assign/k-expr-set! expr (tco e)))
+     (assign/k-expr-set! expr (tco e #f))
      expr)
+
+    (($ collection/k _ _ _ _ vals)
+     (collection/k-value-set! expr (map (lambda (e) (tco e #f)) vals))
+     expr)
+
+    (($ app/k _ f args)
+     (let ((fn-k (current-fn-kont)))
+       (cond
+        ;; Proper tail call / tail recursion to a procedure:
+        ;; `(f fn-k arg1 ...)` in tail position.
+        ((and tail-body?
+              fn-k
+              (not (primitive? f))
+              (pair? args)
+              (kont-eq? (car args) fn-k)
+              (not (kont-eq? (car args) prim:return)))
+         (cond
+          ((and (current-def) (eq? (current-def) (cps->name f)))
+           (ptc-register! (cps->name f))
+           (tag-proper-tail-recursion! expr))
+          ((and (no-proc-in-list? args)
+                (not (is-ptc? (cps->name f))))
+           (cps-property-set! expr 'tail-call #t))))
+        ;; Return to current function's continuation: `(fn-k val)`
+        ((and tail-body?
+              fn-k
+              (kont-eq? f fn-k)
+              (not (kont-eq? f prim:return))
+              (no-proc-in-list? args)
+              (not (is-ptc? (cps->name f))))
+         (cps-property-set! expr 'tail-call #t))))
+     ;; Sub-expressions in operator/operand positions are not tail calls of
+     ;; this call (any continuation lambda/k inside `args` sets tail-body? = #t
+     ;; for its own body when entered above).
+     (app/k-func-set! expr (tco f #f))
+     (app/k-args-set! expr (map (lambda (e) (tco e #f)) args))
+     expr)
+
     (else expr)))
 
 (define-pass tail-call-optimizing expr (tco expr))

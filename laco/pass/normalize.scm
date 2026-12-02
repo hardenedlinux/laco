@@ -15,6 +15,7 @@
 ;;  along with this program. If not, see <http://www.gnu.org/licenses/>.
 
 (define-module (laco pass normalize)
+  #:use-module (laco utils)
   #:use-module (laco cps)
   #:use-module (laco types)
   #:use-module (laco pass)
@@ -120,7 +121,15 @@
     (cond
      ((list-index (lambda (x) (node-eq? x e)) args)
       => (lambda (i)
-           (let ((r (list-ref el i)))
+           (let ((r (list-ref el i))
+                 (a (list-ref args i)))
+             ;; Carry forward `*effect-vars*` when substituting a mutated id
+             ;; with another id, so downstream passes see the mutation under
+             ;; the new identity.
+             (when (and (id? r)
+                        (or (and (id? e) (is-effect-var? (id-name e)))
+                            (and (id? a) (is-effect-var? (id-name a)))))
+               (effect-var-register! (id-name r)))
              (cond
               ((not (vector-ref used i))
                (vector-set! used i #t)

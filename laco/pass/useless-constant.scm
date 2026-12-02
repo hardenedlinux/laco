@@ -62,10 +62,6 @@
      (bind-special-form/k-value-set! expr (uct (bind-special-form/k-value expr)))
      (bind-special-form/k-body-set! expr (uct (bind-special-form/k-body expr)))
      expr)
-    (($ app/k _ func args)
-     (app/k-func-set! expr (uct func))
-     (app/k-args-set! expr (map uct args))
-     expr)
     (($ lambda/k _ _ body)
      (lambda/k-body-set! expr (uct body))
      expr)
@@ -79,4 +75,6 @@
      expr)
     (else expr)))
 
-(define-pass useless-constant expr (uct expr))
+(define-pass useless-constant expr
+  (hash-clear! *const-lookup*)
+  (uct expr))
