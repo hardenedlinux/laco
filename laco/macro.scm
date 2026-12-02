@@ -407,12 +407,17 @@
                              (symbol->string orig)
                              "s"))))
 
+(define (template-value? x)
+  (and (pair? x) (eq? (car x) '%%laco-template-value)))
+
 (define (rename-one orig env)
-  (let ((cell (assq orig env)))
-    (if cell
-        (values (cdr cell) env)
-        (let ((fresh (new-hygienic-symbol orig)))
-          (values fresh (acons orig fresh env))))))
+  (if (template-value? orig)
+      (values orig env)
+      (let ((cell (assq orig env)))
+        (if cell
+            (values (cdr cell) env)
+            (let ((fresh (new-hygienic-symbol orig)))
+              (values fresh (acons orig fresh env)))))))
 
 (define (rename-bindings originals env)
   (let loop ((olds originals) (e env) (news '()))
@@ -420,9 +425,6 @@
         (values (reverse news) e)
         (let-values (((fresh new-e) (rename-one (car olds) e)))
           (loop (cdr olds) new-e (cons fresh news))))))
-
-(define (template-value? x)
-  (and (pair? x) (eq? (car x) '%%laco-template-value)))
 
 ;; Binders introduced by the template itself.  Formals that came from the
 ;; macro use (%%laco-template-value ...) are the user's own names and are

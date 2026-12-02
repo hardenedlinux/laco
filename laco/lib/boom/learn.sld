@@ -27,6 +27,8 @@
 ;; primitive, so importing this library adds no dead code.
 
 (define-library (boom learn)
+  (laco-tier full kernel)
+  (laco-category boom)
   (export
    define-learn
    learn-ewma-update!

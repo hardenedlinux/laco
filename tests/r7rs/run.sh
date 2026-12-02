@@ -25,4 +25,84 @@ for t in "$top"/tests/r7rs/*.scm; do
     echo "FAIL (see $out/$n.out)"; fail=1
   fi
 done
+
+# Kernel-tier library classification tests: full-only libraries must be
+# rejected at compile time under --tier=kernel, while kernel-safe libraries
+# compile and pass the kernel-tier VM verifier.
+printf '%-20s ' "kernel-tiers"
+kpass=0
+kfail=0
+
+k_reject () {
+  local label=$1 src=$2
+  printf '%s\n' "$src" > "$out/$label.scm"
+  if (cd "$top" && $laco --tier=kernel -L "$out" -o "$out/$label.lef" "$out/$label.scm") \
+       > "$out/$label.log" 2>&1; then
+    echo "  unexpected compile success: $label" >> "$out/kernel-tiers.err"
+    kfail=$((kfail + 1))
+  elif grep -q "not allowed in kernel tier" "$out/$label.log"; then
+    kpass=$((kpass + 1))
+  else
+    echo "  wrong error for $label: $(cat "$out/$label.log")" >> "$out/kernel-tiers.err"
+    kfail=$((kfail + 1))
+  fi
+}
+
+k_reject k-rej-write '(import (scheme write)) (display 1)'
+k_reject k-rej-inexact '(import (scheme inexact)) (sqrt 4)'
+k_reject k-rej-srfi1 '(import (srfi 1)) (iota 3)'
+k_reject k-rej-caselam '(import (scheme case-lambda)) (case-lambda ((x) x))'
+
+# Transitive import of a full-only library must also be rejected in kernel tier.
+mkdir -p "$out/user"
+cat > "$out/user/helper.sld" << 'EOF'
+(define-library (user helper)
+  (export f)
+  (import (scheme base) (scheme inexact))
+  (begin (define (f x) (sqrt x))))
+EOF
+k_reject k-rej-transitive '(import (user helper)) (f 9)'
+
+# Kernel-safe libraries + cond-expand (library ...) check must compile and run
+# under --tier=kernel.
+cat > "$out/k-ok.scm" << 'EOF'
+(import (scheme base) (scheme cxr) (srfi 2) (srfi 26) (boom learn))
+(define-learn rate (ewma 4))
+(define avail
+  (cond-expand
+   ((library (scheme inexact)) 1000)
+   ((library (scheme write))   2000)
+   ((library (srfi 1))         3000)
+   ((library (srfi 2))         10)
+   (else                       9999)))
+(define f (cut + 5 <>))
+(define g (cut - <> <>))
+(learn-ewma-update! rate 100)
+(and-let* ((a avail)
+           (b (f a))
+           (c (g b 3))
+           (d (caaar '(((30))))))
+  (+ c d))
+EOF
+if (cd "$top" && $laco --tier=kernel -o "$out/k-ok.lef" "$out/k-ok.scm") \
+     > "$out/k-ok.compile" 2>&1; then
+  res=$("$vm" --tier=kernel --print-result "$out/k-ok.lef" 2>"$out/k-ok.err")
+  if [ $? = 0 ] && [ "$res" = "42" ]; then
+    kpass=$((kpass + 1))
+  else
+    echo "  k-ok VM failed (res=$res, err=$(cat "$out/k-ok.err"))" >> "$out/kernel-tiers.err"
+    kfail=$((kfail + 1))
+  fi
+else
+  echo "  k-ok compile failed: $(cat "$out/k-ok.compile")" >> "$out/kernel-tiers.err"
+  kfail=$((kfail + 1))
+fi
+
+if [ "$kfail" = 0 ]; then
+  echo "PASS ($kpass passed, 0 failed)"
+else
+  echo "FAIL (see $out/kernel-tiers.err)"
+  cat "$out/kernel-tiers.err"
+  fail=1
+fi
 exit $fail

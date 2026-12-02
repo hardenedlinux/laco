@@ -9,6 +9,8 @@
 ;; (scheme write).  The VM prints only in display style: `write' does not
 ;; quote strings or characters yet.
 (define-library (scheme write)
+  (laco-tier full)
+  (laco-category io)
   (export display write write-shared write-simple write-string write-char)
   (import (rename (laco core) (display %display)))
   (laco-inline (display direct display 1) (write direct display 1)

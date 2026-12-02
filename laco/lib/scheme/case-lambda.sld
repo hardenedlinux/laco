@@ -8,6 +8,8 @@
 
 ;; (scheme case-lambda): dispatch on the number of arguments at run time.
 (define-library (scheme case-lambda)
+  (laco-tier full)
+  (laco-category control)
   (export case-lambda)
   (import (scheme base))
   (begin

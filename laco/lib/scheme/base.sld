@@ -20,18 +20,20 @@
 ;; `write' (scheme write) prints like `display'.
 
 (define-library (scheme base)
+  (laco-tier full kernel)
+  (laco-category core)
   (export
    ;; syntax
    quote quasiquote unquote unquote-splicing lambda define set! if cond case
    and or when unless let let* letrec letrec* begin do define-syntax
    let-syntax letrec-syntax syntax-rules else => _ ...
-   let-values let*-values define-values guard parameterize
+   parameterize
    ;; equivalence, types
    eq? eqv? equal? not boolean? boolean=? procedure? symbol? char? string?
    vector? bytevector? pair? null? list?
    ;; numbers
    + - * / = < > <= >= number? integer? rational? real? complex? exact?
-   inexact? exact-integer? exact inexact zero? positive? negative? odd? even?
+   inexact? exact-integer? exact zero? positive? negative? odd? even?
    max min abs quotient remainder modulo gcd lcm floor ceiling truncate round
    floor-quotient floor-remainder truncate-quotient truncate-remainder
    numerator denominator square exact-integer-sqrt expt nan? infinite? finite?
@@ -50,12 +52,18 @@
    make-bytevector bytevector-length bytevector-u8-ref bytevector-u8-set!
    bytevector-copy bytevector-copy! bytevector-append
    ;; control
-   apply map for-each values call-with-values dynamic-wind make-parameter
+   map for-each values dynamic-wind make-parameter
    ;; exceptions
-   error raise with-exception-handler error-object? error-object-message
+   error raise error-object? error-object-message
    error-object-irritants read-error? file-error?
-   ;; output
-   newline features)
+   ;; metadata
+   features)
+
+  (cond-expand
+   (animula-kernel)
+   (else
+    (export inexact apply call-with-values let-values let*-values
+            define-values guard with-exception-handler newline)))
 
   (import (rename (laco core)
                   (apply %apply) (map %map) (for-each %for-each)
@@ -109,7 +117,12 @@
                     (abs (quotient (* a b) (%gcd2 a b)))))
               1 xs))
     (define (boolean=? a b . more)
-      (and (eq? a b) (or (null? more) (%apply boolean=? (cons b more)))))
+      (if (not (eq? a b))
+          #f
+          (let lp ((xs more))
+            (cond ((null? xs) #t)
+                  ((eq? a (car xs)) (lp (cdr xs)))
+                  (else #f)))))
 
     ;; ------------------------------------------------------------------
     ;; lists
@@ -125,9 +138,10 @@
         (let lp ((n n) (acc '()))
           (if (<= n 0) acc (lp (- n 1) (cons x acc))))))
     (define (append . ls)
-      (cond ((null? ls) '())
-            ((null? (cdr ls)) (car ls))
-            (else (%append (car ls) (%apply append (cdr ls))))))
+      (let lp ((ls ls))
+        (cond ((null? ls) '())
+              ((null? (cdr ls)) (car ls))
+              (else (%append (car ls) (lp (cdr ls)))))))
     (define (reverse l)
       (let lp ((l l) (acc '()))
         (if (pair? l) (lp (cdr l) (cons (car l) acc)) acc)))
@@ -140,7 +154,7 @@
     (define (memv x l)
       (cond ((null? l) #f) ((eqv? x (car l)) l) (else (memv x (cdr l)))))
     (define (member x l . o)
-      (let ((same? (if (pair? o) (car o) equal?)))
+      (let ((same? (if (pair? o) (car o) (lambda (a b) (equal? a b)))))
         (let lp ((l l))
           (cond ((null? l) #f) ((same? x (car l)) l) (else (lp (cdr l)))))))
     (define (assq x l)
@@ -148,7 +162,7 @@
     (define (assv x l)
       (cond ((null? l) #f) ((eqv? x (car (car l))) (car l)) (else (assv x (cdr l)))))
     (define (assoc x l . o)
-      (let ((same? (if (pair? o) (car o) equal?)))
+      (let ((same? (if (pair? o) (car o) (lambda (a b) (equal? a b)))))
         (let lp ((l l))
           (cond ((null? l) #f)
                 ((same? x (car (car l))) (car l))
@@ -267,9 +281,10 @@
       (%make-string k (if (pair? fill) (car fill) #\space)))
     (define (string . chars) (list->string chars))
     (define (string-append . ss)
-      (cond ((null? ss) "")
-            ((null? (cdr ss)) (car ss))
-            (else (%string-append2 (car ss) (%apply string-append (cdr ss))))))
+      (let lp ((ss ss))
+        (cond ((null? ss) "")
+              ((null? (cdr ss)) (car ss))
+              (else (%string-append2 (car ss) (lp (cdr ss)))))))
     (define (string-copy s . o)
       (let ((start (if (pair? o) (car o) 0))
             (end (if (and (pair? o) (pair? (cdr o))) (cadr o) (string-length s))))
@@ -338,7 +353,10 @@
         (%bytevector-copy! to at from start end)))
 
     ;; ------------------------------------------------------------------
-    (define (newline . port) (display "\n"))
+    (cond-expand
+     (animula-kernel)
+     (else
+      (define (newline . port) (display "\n"))))
     (define (features)
       (cond-expand
        (animula-kernel '(r7rs laco animula ratios animula-kernel))

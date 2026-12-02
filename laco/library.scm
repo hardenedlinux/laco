@@ -183,10 +183,93 @@
              (and (file-exists? f) f)))
          (search-dirs))))
 
+;; ---------------------------------------------------------------------------
+;; Library tier classification (full / kernel)
+;; ---------------------------------------------------------------------------
+
+;; Libraries may declare `(laco-tier full ...)` / `(laco-category ...)`
+;; directly in `define-library'.  This registry classifies built-in and
+;; unmodified third-party (e.g. chibi SRFI) libraries that do not carry a
+;; `laco-tier' form in their .sld file:
+;;   (lib-name (allowed-tiers ...) category)
+(define *library-tiers*
+  '(;; kernel-safe (pure, exact/integer, bounded, no I/O or floats)
+    ((scheme base)        (full kernel) core)
+    ((scheme cxr)         (full kernel) data)
+    ((boom learn)         (full kernel) boom)
+    ((srfi 2)             (full kernel) control)
+    ((srfi 26)            (full kernel) control)
+    ((srfi 133)           (full kernel) data)
+    ((srfi 151)           (full kernel) bitwise)
+    ;; full-tier / maker only (floats, I/O, display, apply/multi-values)
+    ((scheme write)       (full)        io)
+    ((scheme read)        (full)        io)
+    ((scheme file)        (full)        io)
+    ((scheme inexact)     (full)        float)
+    ((scheme complex)     (full)        float)
+    ((scheme case-lambda) (full)        control)
+    ((srfi 1)             (full)        data)
+    ((srfi 27)            (full)        float)
+    ((srfi 28)            (full)        io)
+    ((srfi 48)            (full)        io)
+    ((srfi 144)           (full)        float)))
+
+(define (valid-tier? t)
+  (and (memq t '(full kernel)) #t))
+
+(define (registry-tiers name)
+  (let ((entry (assoc name *library-tiers*)))
+    (and entry (cadr entry))))
+
+;; Extract `(laco-tier ...)` from a `(define-library name decl ...)` form,
+;; returning the list of allowed tier symbols or #f if not declared.
+(define (form-tiers form)
+  (match form
+    (('define-library _ decls ...)
+     (let lp ((ds decls) (found #f))
+       (if (null? ds)
+           found
+           (match (car ds)
+             (('laco-tier ts ...)
+              (when (or (null? ts) (not (every valid-tier? ts)))
+                (lib-error "bad laco-tier declaration ~a" (car ds)))
+              (lp (cdr ds) ts))
+             (else (lp (cdr ds) found))))))
+    (else #f)))
+
+;; Effective allowed tiers for a library (in-file declaration overrides
+;; registry; #f means unrestricted / allowed in all tiers).
+(define (effective-library-tiers name form)
+  (or (and form (form-tiers form))
+      (registry-tiers name)))
+
+(define (tier-allows? tiers)
+  (or (not tiers)
+      (and (memq (target-tier) tiers) #t)))
+
+(define (check-library-tier! name form)
+  (let ((tiers (effective-library-tiers name form)))
+    (unless (tier-allows? tiers)
+      (lib-error "library ~a is not allowed in ~a tier (allowed tiers: ~a)"
+                 name (target-tier) tiers))))
+
+(define (find-library-form name file)
+  (let ((defs (filter (lambda (f)
+                        (match f
+                          (('define-library n . _) (equal? n name))
+                          (else #f)))
+                      (read-file file))))
+    (and (pair? defs) (car defs))))
+
 (define (library-available? name)
-  (or (equal? name '(laco core))
-      (hash-ref *libraries* name)
-      (find-library-file name)))
+  (cond
+   ((equal? name '(laco core)) #t)
+   ((hash-ref *libraries* name) #t)
+   ((find-library-file name)
+    => (lambda (file)
+         (let ((form (find-library-form name file)))
+           (and form (tier-allows? (effective-library-tiers name form))))))
+   (else #f)))
 
 (define (lib-tag name)
   (string-join (map (lambda (p) (if (number? p) (number->string p)
@@ -412,22 +495,35 @@
         ((macro) (lib-error "syntax ~a used as a variable" s)))))))
 
 ;; Expand one macro use; template identifiers become aliases bound in the
-;; macro's definition environment.
+;; macro's definition environment.  Unbound template identifiers (such as
+;; binder names passed to helper macros, e.g. SRFI-26 cut/cute) get one fresh
+;; symbol per expansion so distinct steps never collide; any real unbound
+;; reference is still caught by `resolve-id'.
+(define fresh-template-counter 0)
 (define (expand-macro b form)
-  (let ((out ((binding-value b) (cdr form))))
-    (aliasize out (binding-env b) (binding-locals b))))
+  (let ((out ((binding-value b) (cdr form)))
+        (fresh '()))
+    (define (fresh-sym s)
+      (or (assq-ref fresh s)
+          (begin
+            (set! fresh-template-counter (+ 1 fresh-template-counter))
+            (let ((g (string->symbol (format #f "~a$~a" s fresh-template-counter))))
+              (set! fresh (cons (cons s g) fresh))
+              g))))
+    (aliasize out (binding-env b) (binding-locals b) fresh-sym)))
 
-(define (aliasize x env locals)
+(define (aliasize x env locals fresh-sym)
   (match x
     (('%%toplevel-ref (? symbol? s))
      (let ((b (lookup s env locals)))
        (cond
         ((symbol? b) b) ; a local variable of the definition site
-        ((not b) (lib-error "unbound identifier ~a in a macro template" s))
+        ((not b) (fresh-sym s))
         (else (make-alias b)))))
     (('quote _) x)
-    ((a . d) (cons (aliasize a env locals) (aliasize d env locals)))
-    ((? vector? v) (list->vector (map (lambda (e) (aliasize e env locals))
+    ((a . d) (cons (aliasize a env locals fresh-sym)
+                   (aliasize d env locals fresh-sym)))
+    ((? vector? v) (list->vector (map (lambda (e) (aliasize e env locals fresh-sym))
                                       (vector->list v))))
     (else x)))
 
@@ -461,6 +557,11 @@
       (cond
        ((macro-of head env locals)
         => (lambda (b) (rx (expand-macro b x) env locals)))
+       ((and (eq? head 'cond-expand) (not (assq 'cond-expand locals)))
+        (let ((body (cond-expand-select (cdr x))))
+          (cond ((null? body) #f)
+                ((null? (cdr body)) (rx (car body) env locals))
+                (else `(begin ,@(map (lambda (e) (rx e env locals)) body))))))
        ((keyword-of head env locals)
         => (lambda (k) (rx-special k x env locals)))
        (else
@@ -737,6 +838,7 @@
   (match form
     (('define-library name decls ...)
      (parameterize ((current-library-name name))
+       (check-library-tier! name form)
        (let ((env (make-env))
              (exports '())
              (inlines '())
@@ -758,6 +860,10 @@
                 (lp (cond-expand-select clauses)))
                (('laco-inline rules ...)
                 (set! inlines (append inlines rules)))
+               (('laco-tier _ ...)
+                #t)
+               (('laco-category _ ...)
+                #t)
                (else (lib-error "bad library declaration ~a" (car ds))))
              (lp (cdr ds))))
          ;; inline rules first: they apply inside the library too

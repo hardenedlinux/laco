@@ -662,6 +662,14 @@
   (lambda _
     (gen-error 'denominator)))
 
+(define-primitive (exact?)
+  (lambda _
+    (gen-error 'exact?)))
+
+(define-primitive (inexact?)
+  (lambda _
+    (gen-error 'inexact?)))
+
 (define-primitive (exact-integer?)
   (lambda _
     (gen-error 'exact-integer?)))

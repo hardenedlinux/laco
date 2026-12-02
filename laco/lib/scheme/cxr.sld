@@ -8,6 +8,8 @@
 
 ;; (scheme cxr)
 (define-library (scheme cxr)
+  (laco-tier full kernel)
+  (laco-category data)
   (export caaar caadr cadar caddr cdaar cdadr cddar cdddr
           caaaar caaadr caadar caaddr cadaar cadadr caddar cadddr
           cdaaar cdaadr cdadar cdaddr cddaar cddadr cdddar cddddr)

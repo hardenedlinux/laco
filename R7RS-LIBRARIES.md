@@ -23,14 +23,34 @@ looked up as `foo/bar.sld`.
 
 Shipped libraries (`laco/lib/`):
 
-| library | contents |
-|---|---|
-| `(scheme base)` | lists, control, numbers, chars, strings, vectors, bytevectors, `values` / `call-with-values` / `let-values` / `define-values`, `error` / `raise` / `guard` / error objects, `parameterize`, `when` / `unless` / `case` / `do` |
-| `(scheme write)` | `display`, `write`, `newline` |
-| `(scheme cxr)` | `caar` ... `cddddr` |
-| `(scheme case-lambda)` | `case-lambda` |
-| `(srfi 1)` | chibi-scheme's SRFI-1 (BSD, `laco/lib/srfi/1/COPYING`), unmodified |
-| `(boom learn)` | `define-learn` and the animula-boom online-learning helpers (`learn` category); zero overhead when not imported |
+| library | tiers | category | contents |
+|---|---|---|---|
+| `(scheme base)` | `full`, `kernel` | `core` | lists, control, exact numbers, chars, strings, vectors, bytevectors, `error` / `raise`, `parameterize`, `when` / `unless` / `case` / `do` (full tier also exports `inexact`, `apply`, `call-with-values`, `let-values`, `define-values`, `guard`, `with-exception-handler`, `newline`) |
+| `(scheme cxr)` | `full`, `kernel` | `data` | `caar` ... `cddddr` |
+| `(boom learn)` | `full`, `kernel` | `boom` | `define-learn` and the animula-boom online-learning helpers (`learn` category); zero overhead when not imported |
+| `(srfi 2)` | `full`, `kernel` | `control` | `and-let*` (pure `syntax-rules` macro, zero extra globals) |
+| `(srfi 26)` | `full`, `kernel` | `control` | `cut` / `cute` (pure `syntax-rules` macros; `<...>` requires `apply` in full tier) |
+| `(scheme write)` | `full` | `io` | `display`, `write`, `write-shared`, `write-simple`, `write-string`, `write-char` |
+| `(scheme inexact)` | `full` | `float` | `finite?`, `infinite?`, `nan?`, `sqrt`, `inexact` |
+| `(scheme case-lambda)` | `full` | `control` | `case-lambda` (uses `apply`) |
+| `(srfi 1)` | `full` | `data` | chibi-scheme's SRFI-1 (BSD, `laco/lib/srfi/1/COPYING`), unmodified |
+
+### Library and SRFI tier classification (`laco-tier`)
+
+Libraries targeting both maker / full-tier builds (where floats, display I/O,
+`apply`, and device primitives are available) and the hardened `kernel` tier
+(`--tier=kernel`, no FPU / no I/O) are classified via:
+
+1. An explicit `(laco-tier full)` or `(laco-tier full kernel)` declaration
+   (plus optional `(laco-category ...)`) inside `define-library`; and
+2. The built-in `*library-tiers*` registry in `laco/library.scm` for
+   unmodified upstream libraries (such as chibi's SRFI files).
+
+Importing a `full`-only library (directly or transitively) under
+`--tier=kernel` fails at compile time with an error naming the library and
+its allowed tiers.  `(cond-expand ((library ...) ...))` checks the same tier
+constraint, so portable code can test `(library (scheme inexact))` or
+`(library (srfi ...))` cleanly across tiers.
 
 Tests: `make check-r7rs ANIMULA_VM=/path/to/animula-vm` compiles and runs
 `tests/r7rs/*.scm` (the SRFI-1 suite, and `base.scm` for the features
