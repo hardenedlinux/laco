@@ -210,6 +210,7 @@
     ((scheme base)        (full kernel) core)
     ((scheme cxr)         (full kernel) data)
     ((boom learn)         (full kernel) boom)
+    ((boom model)         (full kernel) boom)
     ((srfi 2)             (full kernel) control)
     ((srfi 26)            (full kernel) control)
     ((srfi 133)           (full kernel) data)

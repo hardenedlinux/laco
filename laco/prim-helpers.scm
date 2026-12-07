@@ -12,7 +12,8 @@
 ;; ((category-name helper-name ...) ...)
 (define *helper-categories*
   '(
-    (learn %learn-ref learn-ewma-update! learn-ewma-zscore learn-ewma-mean learn-cms-add! learn-cms-query learn-cms-freq learn-cms-decay! learn-hist-add! learn-hist-quantile learn-hist-decay! learn-lin-score learn-lin-update! learn-state-hash learn-snapshot! learn-restore! learn-reference-hash)))
+    (learn %learn-ref learn-ewma-update! learn-ewma-zscore learn-ewma-mean learn-cms-add! learn-cms-query learn-cms-freq learn-cms-decay! learn-hist-add! learn-hist-quantile learn-hist-decay! learn-lin-score learn-lin-update! learn-state-hash learn-snapshot! learn-restore! learn-reference-hash)
+    (model model-loaded? model-cost model-hash model-choose model-choose-ids)))
 
 ;; (number name arity (arg-type ...) return-type)
 (define *helper-primitives*
@@ -33,7 +34,12 @@
     (141 learn-state-hash 0 () bytes32)
     (142 learn-snapshot! 0 () unspec)
     (143 learn-restore! 0 () unspec)
-    (144 learn-reference-hash 0 () bytes32)))
+    (144 learn-reference-hash 0 () bytes32)
+    (145 model-loaded? 0 () bool)
+    (146 model-cost 0 () int)
+    (147 model-hash 0 () bytes32)
+    (148 model-choose 1 (bytes) int)
+    (149 model-choose-ids 2 (bytes obj) int)))
 
 ;; VM primitives numbered from 192 (R7RS support): (number name arity)
 (define *core-primitives*
