@@ -43,10 +43,16 @@
 (define (is-inlineable? attr body)
   (or (assoc-ref attr 'branch)))
 
+(define (duplicates-large-cont? fbody jcont)
+  (and (lambda/k? fbody)
+       (pair? (lambda/k-args fbody))
+       (> (cps-size jcont) 16)
+       (> (count-id-refs (lambda/k-body fbody) (car (lambda/k-args fbody))) 1)))
+
 (define* (func-inline expr #:optional (refs (make-ref-table expr)))
   (define (inlineable-local-func? f) (= 2 (hash-ref refs f 0)))
   (match expr
-    (($ letfun/k (_ fname ($ lambda/k ($ cps _ _ _ attr) () body) _))
+    (($ letfun/k ($ bind-special-form/k _ fname ($ lambda/k ($ cps _ _ _ attr) () body) _))
      (=> failed!)
      (if (and (is-inlineable? attr body) (cps? body))
          body
@@ -60,7 +66,8 @@
                      ($ letfun/k ($ bind-special-form/k _ fname fbody body))))
      (=> fail!)
      (cond
-      ((inlineable-local-func? fname)
+      ((and (inlineable-local-func? fname)
+            (not (duplicates-large-cont? fbody jcont)))
        (beta-reduction/preserving
         (cfs body
              (list jname fname)
