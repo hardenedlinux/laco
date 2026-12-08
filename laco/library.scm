@@ -51,6 +51,7 @@
 (define-module (laco library)
   #:use-module (laco utils)
   #:use-module (laco macro)
+  #:use-module (laco match-compile)
   #:use-module (laco module)
   #:use-module (laco lef-meta)
   #:use-module (laco primitives)
@@ -131,7 +132,7 @@
 
 (define *core-syntax*
   '(quote quasiquote unquote unquote-splicing lambda lambda* define define*
-          define-learn
+          define-learn %match-compile
           set! if let letrec letrec* begin
           define-syntax let-syntax letrec-syntax syntax-rules else => _ ...
           cons list vector))
@@ -209,6 +210,7 @@
   '(;; kernel-safe (pure, exact/integer, bounded, no I/O or floats)
     ((scheme base)        (full kernel) core)
     ((scheme cxr)         (full kernel) data)
+    ((laco match)         (full kernel) control)
     ((boom learn)         (full kernel) boom)
     ((boom model)         (full kernel) boom)
     ((srfi 2)             (full kernel) control)
@@ -491,6 +493,23 @@
        (let ((b (lookup s env locals)))
          (and (binding? b) (eq? (binding-kind b) 'macro) b))))
 
+;; Resolve a pattern keyword identifier in `%match-compile', handling both
+;; direct source spellings and hygienic `@@N' macro aliases.
+(define (match-kw-of s env locals)
+  (and (symbol? s)
+       (let ((b (lookup s env locals)))
+         (cond
+          ((and (binding? b) (eq? (binding-kind b) 'core)
+                (memq (binding-value b)
+                      '(else => _ ... quote quasiquote unquote unquote-splicing not)))
+           (binding-value b))
+          ((symbol? b) #f) ; shadowed by a local variable
+          ((memq (fresh-orig s) '(? and or ___))
+           (fresh-orig s))
+          ((and (binding? b) (same-binding? b (env-ref env 'and))) 'and)
+          ((and (binding? b) (same-binding? b (env-ref env 'or))) 'or)
+          (else #f)))))
+
 (define (resolve-id s env locals)
   (let ((b (lookup s env locals)))
     (cond
@@ -682,6 +701,14 @@
      `(set! ,(resolve-id v env locals) ,(r e)))
     (('if . es) `(if ,@(map r es)))
     (('begin . es) `(begin ,@(map r es)))
+    (('%match-compile expr clauses ...)
+     (compile-match expr clauses
+                    (lambda (e l) (rx e env l))
+                    (lambda (bs l) (rx-body bs env l))
+                    bind-locals
+                    (lambda (s) (match-kw-of s env locals))
+                    locals
+                    lib-error))
     (('let (? symbol? name) ((vs es) ...) body ...)
      (let* ((l1 (bind-locals (list name) locals))
             (l2 (bind-locals vs l1)))

@@ -27,7 +27,9 @@ Shipped libraries (`laco/lib/`):
 |---|---|---|---|
 | `(scheme base)` | `full`, `kernel` | `core` | lists, control, exact numbers, chars, strings, vectors, bytevectors, `error` / `raise`, `parameterize`, `when` / `unless` / `case` / `do` (full tier also exports `inexact`, `apply`, `call-with-values`, `let-values`, `define-values`, `guard`, `with-exception-handler`, `newline`) |
 | `(scheme cxr)` | `full`, `kernel` | `data` | `caar` ... `cddddr` |
+| `(laco match)` | `full`, `kernel` | `control` | compile-time S-expression pattern matching (`match`, `match-lambda`, `match-let`, `match-let*`, quasiquote patterns, predicates, `and`/`or`/`not`, vectors, list `...`, `=>` backtracking); decision-tree compiled, zero runtime globals |
 | `(boom learn)` | `full`, `kernel` | `boom` | `define-learn` and the animula-boom online-learning helpers (`learn` category); zero overhead when not imported |
+| `(boom model)` | `full`, `kernel` | `boom` | read-only inference helpers (`model-loaded?`, `model-cost`, `model-hash`, `model-choose`, `model-choose-ids`) |
 | `(srfi 2)` | `full`, `kernel` | `control` | `and-let*` (pure `syntax-rules` macro, zero extra globals) |
 | `(srfi 26)` | `full`, `kernel` | `control` | `cut` / `cute` (pure `syntax-rules` macros; `<...>` requires `apply` in full tier) |
 | `(scheme write)` | `full` | `io` | `display`, `write`, `write-shared`, `write-simple`, `write-string`, `write-char` |
