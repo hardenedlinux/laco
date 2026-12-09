@@ -62,28 +62,37 @@
      (bind-special-form/k-body-set! expr (ea body))
      expr)
     (($ seq/k _ exprs)
-     (when (not exprs)
+     (when (pair? exprs)
        (let ((tail (car (reverse exprs))))
          (when (lambda/k? tail)
            (tag-escape! tail))))
      (seq/k-exprs-set! expr (map ea exprs))
      expr)
-    (($ app/k _ func args)
+    (($ app/k ($ cps _ kont _ _) func args)
      (app/k-func-set! expr (ea func))
      (app/k-args-set!
       expr
-      (if (null? args)
-       '()
-      (cons
-       ;; NOTE:
-       ;; We call the continuation that added by CPS compiler the syn-kont, and the
-       ;; users created continuation the user-kont.
-       ;; The syn-kont is never an escaped-in closure, but could be an excape-out.
-       (ea (car args))
-       (map (lambda (e)
-              (tag-escape-arg! e)
-              (ea e))
-            (cdr args)))))
+      (cond
+       ((null? args) '())
+       ((or (kont-eq? kont func) (primitive? func))
+        ;; Returning to the enclosing continuation or calling a primitive has
+        ;; no CPS syn-kont slot in (car args): every argument (including a
+        ;; returned local function or lambda) may escape.
+        (map (lambda (e)
+               (tag-escape-arg! e)
+               (ea e))
+             args))
+       (else
+        (cons
+         ;; NOTE:
+         ;; We call the continuation that added by CPS compiler the syn-kont, and the
+         ;; users created continuation the user-kont.
+         ;; The syn-kont is never an escaped-in closure, but could be an excape-out.
+         (ea (car args))
+         (map (lambda (e)
+                (tag-escape-arg! e)
+                (ea e))
+              (cdr args))))))
      expr)
     (($ lambda/k _ _ body)
      (when (lambda/k? body)
