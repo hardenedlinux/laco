@@ -21,6 +21,7 @@
   #:use-module (laco env)
   #:use-module (laco lir)
   #:use-module (laco sasm)
+  #:use-module (laco sasm-opt)
   #:use-module (laco object)
   #:use-module (laco assembler)
   #:use-module (ice-9 match)
@@ -243,7 +244,8 @@
   ;; 1. generate globals
   ;; 2. compute globals' offset
   ;; 3. create global table in LEF
-  (call-with-input-string (lir->sasm-string lir) read))
+  (optimize-sasm
+   (call-with-input-string (lir->sasm-string lir) read)))
 
 (define (codegen outfile sasm)
   (let ((out (open-file outfile "w")))
