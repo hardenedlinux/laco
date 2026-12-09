@@ -151,16 +151,91 @@
      (any (lambda (v) (mutates-var? v target)) value))
     (else #f)))
 
+(define *heap-mutator-prims*
+  '(set-car! set-cdr! vector-set! string-set! bytevector-u8-set!
+    list-set! %string-copy! %string-fill! %bytevector-copy!))
+
+;; True iff `expr' contains any heap mutation, variable assignment, or
+;; non-primitive call that could mutate mutable heap state before a
+;; substituted read expression is evaluated (e.g. `vector-swap!').
+(define (may-mutate-heap? expr)
+  (match expr
+    (($ assign/k _ _ _) #t)
+    (($ app/k _ f args)
+     (or (not (primitive? f))
+         (memq (primitive-name f) *heap-mutator-prims*)
+         (any may-mutate-heap? args)))
+    (($ lambda/k _ _ body) (may-mutate-heap? body))
+    (($ closure/k _ _ body) (may-mutate-heap? body))
+    (($ seq/k _ exprs) (any may-mutate-heap? exprs))
+    ((? bind-special-form/k?)
+     (or (may-mutate-heap? (bind-special-form/k-value expr))
+         (may-mutate-heap? (bind-special-form/k-body expr))))
+    (($ branch/k _ c b1 b2)
+     (or (may-mutate-heap? c) (may-mutate-heap? b1) (may-mutate-heap? b2)))
+    (($ collection/k _ _ _ _ vals) (any may-mutate-heap? vals))
+    (_ #f)))
+
+;; True iff identifier `v' appears more than once in `expr'.
+(define (multi-ref? expr v)
+  (let ((name (id-name v))
+        (count 0))
+    (let walk ((e (cps->expr expr)))
+      (cond
+       ((eq? e name) (set! count (+ count 1)))
+       ((pair? e)
+        (walk (car e))
+        (when (<= count 1) (walk (cdr e))))))
+    (> count 1)))
+
 (define* (cc expr #:optional (mode 'normal) #:key (finish? #f))
   (match (pack-rest-args expr)
+    (($ app/k ($ cps _ kont name attr) (? app/k? f) args)
+     ;; Compound expression in callee position (e.g. `((cdr content))'):
+     ;; LIR requires `app/k-func' to be an id or primitive, so evaluate `f'
+     ;; into a temporary local/global slot before invoking it.
+     (cond
+      ((and (in-function?) (not (toplevel? (current-env))))
+       (let ((tmp (new-id "#local-callee-"))
+             (fv (cc f)))
+         (env-local-push! (current-env) tmp)
+         (set-object-property! fv 'keep-value #t)
+         (make-seq/k (list kont name (acons 'keep-locals 1 attr))
+                     (list fv (cc (make-app/k (list kont (new-id "#kont-") attr)
+                                              tmp args))))))
+      (else
+       (let ((tmp (new-id "#global-callee-")))
+         (top-level-set! (id-name tmp) (new-constant/k (gen-constant #f)))
+         (make-seq/k (list kont name attr)
+                     (list (new-assign/k tmp (cc f))
+                           (cc (make-app/k (list kont (new-id "#kont-") attr)
+                                           tmp args))))))))
     (($ app/k _ f (($ lambda/k ($ cps _ kont name attr) (k) body) args ...))
      (=> failed!)
      ;; Flatten args in application
      ;; NOTE:
      ;; (f (lambda (k) body) args)
      ;; <==> body[k/(f restore args)]
+     ;; Only substitute `value' directly when `k' is used at most once in
+     ;; direct (non-lambda) position; otherwise materialize `value' once so
+     ;; side-effecting calls like `(double-val (tick!))' are never duplicated.
      (cond
       ((not (assoc-ref attr 'binding)) (failed!))
+      ((and (in-function?) (multi-ref? body k))
+       ;; Do not flatten when `k' is referenced more than once inside a
+       ;; function: substituting `value' would duplicate the call, and pushing
+       ;; a local here is invalid if we are inside a pending call argument.
+       ;; Falling back keeps the CPS continuation so `f' runs once and passes
+       ;; its result in `k'.
+       (failed!))
+      ((and (not (in-function?)) (multi-ref? body k))
+       (let ((value (new-app/k f `(,prim:restore ,@args)
+                               #:attr '((keep-result? #t))))
+             (tmp (new-id "#global-res-")))
+         (top-level-set! (id-name tmp) (new-constant/k (gen-constant #f)))
+         (make-seq/k (list kont name attr)
+                     (list (new-assign/k tmp (cc value))
+                           (cc (cfs body (list k) (list tmp)))))))
       ((not (toplevel? (current-env)))
        ;; Inside a function: the value of (f restore args) replaces k and
        ;; stays on the stack as an operand, the body belongs to the
@@ -386,7 +461,9 @@
                ;; (e.g. `(let ((v (make-vector 5))) ...)' must allocate one
                ;; vector however often a closure in the body refers to v).
                ((and (or (id? arg)
-                         (and (app/k? arg) (single-direct-ref? jbody jargs)))
+                         (and (app/k? arg)
+                              (not (may-mutate-heap? jbody))
+                              (single-direct-ref? jbody jargs)))
                      (not (any-effect-var? (list jargs)))
                      (not (and (id? arg) (mutates-var? jbody arg))))
                 (cc (cfs jbody
@@ -510,6 +587,25 @@
      (cond
       ((null? args)
        (cc (make-seq/k (list kont name attr) (append es (list body)))))
+      ((and (= 1 (length args)) (= 1 (length es))
+            (collection/k? (car es))
+            (not (single-direct-ref? body (car args))))
+       ;; Never duplicate a mutable heap allocation (`collection/k') across
+       ;; multiple uses or into a nested closure: bind it once.
+       (if (not (and (in-function?) (not (toplevel? (current-env)))))
+           (let ((tmpvar (new-id "#global-tmp-")))
+             (top-level-set! (id-name tmpvar) (new-constant/k (gen-constant #f)))
+             (make-seq/k
+              (list kont name attr)
+              (list (new-assign/k tmpvar (cc (car es)))
+                    (cc (cfs body args (list tmpvar))))))
+           (let ((tmpvar (new-id "#local-tmp-"))
+                 (v (cc (car es))))
+             (env-local-push! (current-env) tmpvar)
+             (set-object-property! v 'keep-value #t)
+             (make-seq/k
+              (list kont name (acons 'keep-locals 1 attr))
+              (list v (cc (cfs body args (list tmpvar))))))))
       ((or (is-effect-var? (id-name (car args)))
            ;; ((lambda (x) body) e) with e a computation: evaluate e once
            ;; into the local x.  Substituting e for x would evaluate it at

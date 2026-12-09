@@ -119,7 +119,7 @@
         ((is-lifted? (id-name label))
          (parameterize ((is-top? #f))
            (ll lifted-proc)))
-        ((and (not (is-top?)) (no-free-var? env))
+        ((and (or (not (is-top?)) (global-init-expr?)) (no-free-var? env))
          ;; If the closure capture nothing, then lift it as a global function
          (let ((cname (new-id "#lifted-closure-")))
            (parameterize ((is-top? #f))
@@ -184,7 +184,12 @@
 ;; 2. Lifting functions to higher scoping as possible
 (define-pass lambda-lifting expr
   (var-conversion
-   (parameterize ((global-init-expr? (and (current-def)
+   ;; Only a top-level `(define f (lambda ...))' has `is-top? = #t' at entry
+   ;; (so `f' itself is not re-lifted).  For `main' (`____principio') and
+   ;; non-lambda global initializers, nested lambdas and 0-fv closures must
+   ;; be lifted to top-level procedures rather than emitted inline.
+   (parameterize ((is-top? (lambda/k? expr))
+                  (global-init-expr? (and (current-def)
                                           (eq? (current-kont) 'global)
                                           (not (lambda/k? expr)))))
      (ll expr))))

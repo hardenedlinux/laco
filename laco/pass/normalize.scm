@@ -205,11 +205,53 @@
 (define (params-has-effect? params)
   (any-effect-var? params))
 
+;; True iff identifier `v' appears at most once in `expr' and never inside
+;; a nested `lambda/k' (so substituting a mutable heap allocation like
+;; `collection/k' preserves exact allocation count and object identity).
+(define (single-non-lambda-ref? expr v)
+  (let ((cnt 0) (in-lam? #f))
+    (define (walk e under-lam?)
+      (match e
+        ((? id?)
+         (when (id-eq? e v)
+           (set! cnt (+ cnt 1))
+           (when under-lam? (set! in-lam? #t))))
+        (($ lambda/k _ _ body) (walk body #t))
+        (($ app/k _ f args)
+         (walk f under-lam?)
+         (for-each (lambda (a) (walk a under-lam?)) args))
+        ((? bind-special-form/k?)
+         (walk (bind-special-form/k-value e) under-lam?)
+         (walk (bind-special-form/k-body e) under-lam?))
+        (($ seq/k _ es) (for-each (lambda (x) (walk x under-lam?)) es))
+        (($ branch/k _ c b1 b2)
+         (walk c under-lam?) (walk b1 under-lam?) (walk b2 under-lam?))
+        (($ assign/k _ _ rhs) (walk rhs under-lam?))
+        (($ collection/k _ _ _ _ vals)
+         (for-each (lambda (x) (walk x under-lam?)) vals))
+        (_ #f)))
+    (walk expr #f)
+    (and (not in-lam?) (<= cnt 1))))
+
+(define (duplicates-collection? params args body)
+  (any (lambda (p a)
+         (and (collection/k? a)
+              (not (single-non-lambda-ref? body p))))
+       params args))
+
 (define (beta-reduction expr)
   (match (pack-rest-args expr)
-    (($ app/k _ ($ lambda/k _ params body) args)
+    (($ app/k ($ cps _ kont _ _) ($ lambda/k _ params body) args)
      ;;(display "beta 0\n")
      (cond
+      ((and (= (length params) 1)
+            (duplicates-collection? params args body))
+       ;; Bind mutable heap allocation once via `letcont/k' rather than
+       ;; duplicating it across multiple uses or inside a nested lambda.
+       (let ((j (new-id "#jcont-alloc-")))
+         (new-letcont/k j (new-lambda/k params (beta-reduction body) #:kont kont)
+                        (new-app/k j (map beta-reduction args) #:kont kont)
+                        #:kont kont)))
       ((params-has-effect? params)
        (app/k-func-set! expr (beta-reduction (app/k-func expr)))
        (app/k-args-set! expr (map beta-reduction args))
@@ -250,13 +292,15 @@
 
 ;; Pure primitives whose single-use call can be safely substituted in CBV
 ;; beta-reduction without dropping, duplicating, or reordering side effects.
+;; Heap-reading primitives (car, cdr, vector-ref, string-ref, bytevector-u8-ref)
+;; are intentionally excluded because a mutator (e.g. vector-set! in swap!)
+;; may run between the binding and its use.
 (define *pure-beta-prims*
   '(+ - * / = < > <= >= eq? eqv? equal? not
-    car cdr null? pair? list? vector? bytevector? string? char? symbol?
+    null? pair? list? vector? bytevector? string? char? symbol?
     number? integer? rational? real? complex? exact? inexact? boolean?
     procedure? primitive? keyword?
-    vector-ref vector-length string-ref string-length
-    bytevector-u8-ref bytevector-length
+    vector-length string-length bytevector-length
     char->integer integer->char
     quotient remainder modulo gcd lcm floor ceiling truncate round
     floor-quotient floor-remainder truncate-quotient truncate-remainder
@@ -274,6 +318,7 @@
 (define (safe-beta-args? params args body)
   (and (= (length params) (length args))
        (not (params-has-effect? params))
+       (not (duplicates-collection? params args body))
        (let ((refs (all-ref-vars body)))
          (every (lambda (p a)
                   (cond

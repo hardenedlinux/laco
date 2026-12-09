@@ -533,6 +533,8 @@
       (($ collection/k ($ cps _ kont _ attr) var type size value)
        (make-collection/k (list (ref kont) (new-id "#kont-") attr)
                           var type size (map w value)))
+      (($ constant/k ($ cps _ kont _ attr) val)
+       (make-constant/k (list (ref kont) (new-id "#kont-") attr) val))
       ((? id?) (ref e))
       (else e)))
   (w expr))

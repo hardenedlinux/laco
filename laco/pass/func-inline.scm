@@ -285,6 +285,19 @@
              (let ((out (cfs body* (cons fk* params*) (cons call-k actuals))))
                (and (cps? out) out))))))))
 
+(define (contains-branch? expr)
+  (match expr
+    (($ branch/k _ _ _ _) #t)
+    (($ lambda/k _ _ body) (contains-branch? body))
+    ((? bind-special-form/k?)
+     (or (contains-branch? (bind-special-form/k-value expr))
+         (contains-branch? (bind-special-form/k-body expr))))
+    (($ seq/k _ es) (any contains-branch? es))
+    (($ app/k _ f args) (or (contains-branch? f) (any contains-branch? args)))
+    (($ assign/k _ _ e) (contains-branch? e))
+    (($ collection/k _ _ _ _ vals) (any contains-branch? vals))
+    (_ #f)))
+
 (define (inline-program! main-expr)
   (let* ((kernel? (eq? (target-tier) 'kernel))
          (max-size (if kernel? 30 10))
@@ -330,6 +343,11 @@
                             (> budget 0)
                             (pair? new-args)
                             (= (length new-args) (length (lambda/k-args lam)))
+                            ;; Top-level `main' (`____principio') is not wrapped
+                            ;; in `tail-return', so inlining a branching callee
+                            ;; whose arms allocate differing local counts causes
+                            ;; mismatched stack depths at `fjump-end'.
+                            (or self-sym (not (contains-branch? (lambda/k-body lam))))
                             (cond
                              ;; Never expand mutual-recursion cycle on non-self fn
                              ((and active-cell (= self-calls 0)) #f)

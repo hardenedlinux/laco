@@ -111,6 +111,17 @@
      (branch/k-tbranch-set! expr (ea b1))
      (branch/k-fbranch-set! expr (ea b2))
      expr)
+    (($ collection/k _ _ _ _ value)
+     ;; Any lambda or local function stored inside a pair/list/vector escapes
+     ;; its defining scope and must become a closure rather than being lifted
+     ;; to a top-level procedure with dangling free variables.
+     (collection/k-value-set!
+      expr
+      (map (lambda (e)
+             (tag-escape-arg! e)
+             (ea e))
+           value))
+     expr)
     (else expr)))
 
 (define-pass escape-analysis expr
