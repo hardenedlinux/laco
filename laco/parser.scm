@@ -386,6 +386,38 @@
      (let ((syntax-transformer (search-macro-def m)))
        (parameterize ((current-macro-context m))
          (parse-it (syntax-transformer args)))))
+    ;; Legacy-mode n-ary expansion for Animula's fixed-arity binary arithmetic
+    ;; and comparison primitives (library mode already expands these via
+    ;; `laco-inline', but legacy programs without `import' hit the parser
+    ;; directly).
+    (((and op (or '+ '*)) args ...)
+     (=> failed!)
+     (cond
+      ((= (length args) 2) (failed!))
+      ((null? args) (parse-it (if (eq? op '+) 0 1)))
+      ((null? (cdr args)) (parse-it (car args)))
+      (else
+       (parse-it (fold (lambda (x acc) `(,op ,acc ,x))
+                       (car args) (cdr args))))))
+    (((and op (or '- '/)) a rest ...)
+     (=> failed!)
+     (cond
+      ((= (length rest) 1) (failed!))
+      ((null? rest)
+       (parse-it `(,op ,(if (eq? op '-) 0 1) ,a)))
+      (else
+       (parse-it (fold (lambda (x acc) `(,op ,acc ,x))
+                       a rest)))))
+    (((and op (or '= '< '> '<= '>=)) a b c rest ...)
+     (let* ((all (cons* a b c rest))
+            (tmps (map (lambda (_) (gensym "cmp-")) all))
+            (binds (map list tmps all))
+            (checks (let lp ((ts tmps))
+                      (if (null? (cddr ts))
+                          (list `(,op ,(car ts) ,(cadr ts)))
+                          (cons `(,op ,(car ts) ,(cadr ts))
+                                (lp (cdr ts)))))))
+       (parse-it `(let ,binds (and ,@checks)))))
     ((op args ...)
      (let ((f (parse-it op #:use 'value #:op? #t)))
        (cond
