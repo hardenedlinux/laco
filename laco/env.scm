@@ -101,8 +101,14 @@
 
 (define *top-level* (new-toplevel))
 
+(define (sorted-top-level-entries)
+  (sort (hash-map->list cons (toplevel-definition *top-level*))
+        (lambda (a b)
+          (string<? (symbol->string (car a)) (symbol->string (car b))))))
+
 (define* (top-level->body-list #:optional (proc (lambda (v _) v)))
-  (hash-map->list proc (toplevel-definition *top-level*)))
+  (map (lambda (p) (proc (car p) (cdr p)))
+       (sorted-top-level-entries)))
 
 (define (top-level-ref k)
   (hash-ref (toplevel-definition *top-level*) k))
@@ -114,7 +120,8 @@
   (hash-remove! (toplevel-definition *top-level*) k))
 
 (define (top-level-for-each proc)
-  (hash-for-each proc (toplevel-definition *top-level*)))
+  (for-each (lambda (p) (proc (car p) (cdr p)))
+            (sorted-top-level-entries)))
 
 (define (extend-env! prev new)
   (env-prev-set! new prev))
