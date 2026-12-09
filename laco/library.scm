@@ -210,6 +210,8 @@
   '(;; kernel-safe (pure, exact/integer, bounded, no I/O or floats)
     ((scheme base)        (full kernel) core)
     ((scheme cxr)         (full kernel) data)
+    ((scheme char)        (full kernel) data)
+    ((scheme lazy)        (full kernel) control)
     ((laco match)         (full kernel) control)
     ((boom learn)         (full kernel) boom)
     ((boom model)         (full kernel) boom)

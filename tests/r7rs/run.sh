@@ -69,7 +69,9 @@ k_reject k-rej-transitive '(import (user helper)) (f 9)'
 # Kernel-safe libraries + cond-expand (library ...) check must compile and run
 # under --tier=kernel.
 cat > "$out/k-ok.scm" << 'EOF'
-(import (scheme base) (scheme cxr) (srfi 2) (srfi 26) (laco match) (boom learn))
+(import (scheme base) (scheme cxr) (scheme char) (scheme lazy)
+        (srfi 2) (srfi 26) (only (srfi 133) vector-fold)
+        (laco match) (boom learn))
 (define-learn rate (ewma 4))
 (define-record-type sample
   (make-sample val)
@@ -92,13 +94,15 @@ cat > "$out/k-ok.scm" << 'EOF'
                             (y (case x ((10) 10) (else 0))))
                        (do ((i 0 (+ i 1)) (acc y (+ acc 0)))
                            ((= i 2) acc)))))
+(define lazy-bonus
+  (delay (+ (digit-value #\2) (vector-fold + 0 #(1 2 3)))))
 (and-let* ((a (sample-val s))
            (b (f a))
            (c (g b 3))
-           (d (match '(verdict (status attack) (score 30))
+           (d (match '(verdict (status attack) (score 22))
                 (`(verdict (status attack) (score ,(? integer? n))) n)
                 (_ 0))))
-  (+ c d))
+  (+ c d (force lazy-bonus)))
 EOF
 if (cd "$top" && $laco --tier=kernel -o "$out/k-ok.lef" "$out/k-ok.scm") \
      > "$out/k-ok.compile" 2>&1; then

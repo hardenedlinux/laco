@@ -25,13 +25,16 @@ Shipped libraries (`laco/lib/`):
 
 | library | tiers | category | contents |
 |---|---|---|---|
-| `(scheme base)` | `full`, `kernel` | `core` | lists, control, exact numbers, chars, strings, vectors, bytevectors, `error` / `raise`, `parameterize`, `when` / `unless` / `case` / `do` (full tier also exports `inexact`, `apply`, `call-with-values`, `let-values`, `define-values`, `guard`, `with-exception-handler`, `newline`) |
+| `(scheme base)` | `full`, `kernel` | `core` | lists, control, exact numbers, chars, strings, vectors, bytevectors, `define-record-type`, `error` / `raise`, `parameterize`, `when` / `unless` / `case` / `do` (full tier also exports `inexact`, `apply`, `call-with-values`, `let-values`, `define-values`, `guard`, `with-exception-handler`, `newline`) |
 | `(scheme cxr)` | `full`, `kernel` | `data` | `caar` ... `cddddr` |
+| `(scheme char)` | `full`, `kernel` | `data` | ASCII character predicates, `digit-value`, case conversion, case-insensitive char/string comparisons |
+| `(scheme lazy)` | `full`, `kernel` | `control` | `delay`, `delay-force`, `force`, `make-promise`, `promise?` (iterative memoizing promises) |
 | `(laco match)` | `full`, `kernel` | `control` | compile-time S-expression pattern matching (`match`, `match-lambda`, `match-let`, `match-let*`, quasiquote patterns, predicates, `and`/`or`/`not`, vectors, list `...`, `=>` backtracking); decision-tree compiled, zero runtime globals |
 | `(boom learn)` | `full`, `kernel` | `boom` | `define-learn` and the animula-boom online-learning helpers (`learn` category); zero overhead when not imported |
 | `(boom model)` | `full`, `kernel` | `boom` | read-only inference helpers (`model-loaded?`, `model-cost`, `model-hash`, `model-choose`, `model-choose-ids`) |
 | `(srfi 2)` | `full`, `kernel` | `control` | `and-let*` (pure `syntax-rules` macro, zero extra globals) |
 | `(srfi 26)` | `full`, `kernel` | `control` | `cut` / `cute` (pure `syntax-rules` macros; `<...>` requires `apply` in full tier) |
+| `(srfi 133)` | `full`, `kernel` | `data` | vector library (`vector-unfold`, `vector-fold`, `vector-map`, `vector-binary-search`, `vector-partition`, `vector-swap!`, `vector-reverse!`, `vector-copy!`, etc.) |
 | `(scheme write)` | `full` | `io` | `display`, `write`, `write-shared`, `write-simple`, `write-string`, `write-char` |
 | `(scheme inexact)` | `full` | `float` | `finite?`, `infinite?`, `nan?`, `sqrt`, `inexact` |
 | `(scheme case-lambda)` | `full` | `control` | `case-lambda` (uses `apply`) |
@@ -142,15 +145,13 @@ left alone.  Runs in library mode only, after expansion.
 - **Legacy mode has no assignment conversion**: `set!` of a variable used
   by a closure fails to compile (or worse) unless the program uses
   `import`.
-- **Every library definition is compiled**, used or not (SRFI-1 alone is
-  ~100 globals).  Dead global elimination after expansion would cut the
-  image size for MCU targets.
-- A local function with free variables always becomes a heap closure;
-  turning its free variables into parameters (lambda lifting proper) would
-  avoid the allocation.
-- `define-record-type` is not in `(scheme base)` yet.  `(scheme char)`,
-  `(scheme lazy)`, `(scheme inexact)`, `(scheme read)` and the other
-  R7RS-small libraries are not written yet; the mechanism is in place.
+- **Escaping local functions with free variables** still allocate heap
+  closures (known-call non-escaping local functions and loops are lifted to
+  top-level procedures with free variables passed as parameters, and
+  unreachable library definitions are pruned by `prune-unreachable-globals!`).
+- **Remaining R7RS-small libraries** not yet implemented: `(scheme read)`,
+  `(scheme file)`, `(scheme complex)`, `(scheme eval)`, `(scheme load)`,
+  `(scheme process-context)`, `(scheme time)`, `(scheme repl)`, and `(scheme r5rs)`.
 
 ## Compiler fixes made for this
 
