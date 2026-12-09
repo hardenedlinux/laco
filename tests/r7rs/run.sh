@@ -52,6 +52,9 @@ k_reject k-rej-write '(import (scheme write)) (display 1)'
 k_reject k-rej-inexact '(import (scheme inexact)) (sqrt 4)'
 k_reject k-rej-srfi1 '(import (srfi 1)) (iota 3)'
 k_reject k-rej-caselam '(import (scheme case-lambda)) (case-lambda ((x) x))'
+k_reject k-rej-prim-display '(display 1)'
+k_reject k-rej-prim-sqrt '(sqrt 4)'
+k_reject k-rej-float-lit '(+ 1.5 2.5)'
 
 # Transitive import of a full-only library must also be rejected in kernel tier.
 mkdir -p "$out/user"

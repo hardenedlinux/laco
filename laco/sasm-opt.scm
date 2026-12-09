@@ -52,10 +52,89 @@
 ;;      immediately after tail calls (targeting animula-ng).
 
 (define-module (laco sasm-opt)
+  #:use-module (laco module)
+  #:use-module (laco primitives)
   #:use-module (laco prim-helpers)
   #:use-module (ice-9 match)
   #:use-module (srfi srfi-1)
   #:export (optimize-sasm))
+
+;; Primitive tier allowlist matching `an_prim_tier' in animula-ng
+;; (`spec/isa-spec.scm' / `core/prim_table.h').
+;; bit 0 = full tier, bit 1 = kernel tier.
+(define *kernel-disallowed-prims*
+  '(6   ; display
+    7   ; apply
+    15  ; reserved-1
+    18  ; for-each
+    19  ; map
+    26  ; usleep
+    27  ; device-configure!
+    28  ; gpio-set!
+    29  ; gpio-toggle!
+    30  ; get-board-id
+    34  ; read-char
+    35  ; read-string
+    36  ; read-line
+    38  ; i2c-read-byte!
+    39  ; i2c-write-byte!
+    42  ; spi-transceive!
+    43  ; i2c-read-list!
+    44  ; i2c-write-list!
+    45  ; with-exception-handler
+    47  ; raise-continuable
+    52  ; read-error?
+    53  ; file-error?
+    54  ; dynamic-wind
+    70  ; i2c-read-bytevector!
+    79  ; i2c-write-bytevector!
+    85  ; rationalize
+    103 ; sqrt
+    106 ; gpio-get
+    107 ; vm-reset!
+    119 ; fill-rect!
+    120 ; wait-frame
+    121 ; key-down?
+    200 ; call-with-values
+    201 ; %guard
+    203 ; inexact
+    ))
+
+(define (prim-id->name pn)
+  (if (and (>= pn 0) (< pn (length *prim-table*)))
+      (or (list-ref *prim-table* pn) pn)
+      pn))
+
+(define (kernel-prim-allowed? pn)
+  (and (>= pn 0)
+       (< pn (length *prim-table*))
+       (not (memv pn *kernel-disallowed-prims*))
+       (let ((s (list-ref *prim-table* pn)))
+         (and s (not (string-prefix? "reserved-" (symbol->string s)))))))
+
+(define (validate-kernel-tier-insrs insrs)
+  (for-each
+   (lambda (insr)
+     (match insr
+       (('prim-call pn _)
+        (unless (kernel-prim-allowed? pn)
+          (throw 'laco-error 'tier
+                 "primitive `~a' (id ~a) is not allowed in kernel tier"
+                 (prim-id->name pn) pn)))
+       (('push-prim-object pn)
+        (unless (kernel-prim-allowed? pn)
+          (throw 'laco-error 'tier
+                 "primitive `~a' (id ~a) is not allowed in kernel tier"
+                 (prim-id->name pn) pn)))
+       (('push-real-object r)
+        (throw 'laco-error 'tier
+               "inexact number `~a' is not allowed in kernel tier" r))
+       (('push-complex-object c)
+        (when (or (inexact? (real-part c)) (inexact? (imag-part c)))
+          (throw 'laco-error 'tier
+                 "inexact complex number `~a' is not allowed in kernel tier" c)))
+       (_ #f)))
+   insrs))
 
 ;; Exact VM primitive arity table matching Animula ISA (`spec/isa-spec.scm').
 ;; Note: Guile's `procedure-minimum-arity' in (laco primitives) returns 0 for
@@ -517,6 +596,9 @@
                         (('seg . insrs) (optimize-segment insrs arities))
                         (('raw . form) (list form))))
                     segs)))
+       (when (eq? (target-tier) 'kernel)
+         (validate-kernel-tier-insrs g-expr)
+         (validate-kernel-tier-insrs new-p))
        `(lef (memory ,@m-expr)
              (global ,@g-expr)
              (program ,@new-p)
