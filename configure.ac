@@ -29,6 +29,15 @@ AS_IF(["$GUILE" -c '(exit 0)' >/dev/null 2>&1],
       [AC_MSG_RESULT([no])
        AC_MSG_ERROR([Guile cannot be executed])])
 
+dnl Install alongside Guile by default (e.g. /usr on Debian/Ubuntu),
+dnl unless the caller passed --prefix explicitly.
+AC_MSG_CHECKING([Guile installation prefix])
+guile_prefix=$(dirname "$(dirname "$GUILE")")
+AS_CASE([" $ac_configure_args "],
+        [*--prefix=*], [],
+        [AS_IF([test -n "$guile_prefix"], [prefix="$guile_prefix"])])
+AC_MSG_RESULT([$prefix])
+
 AC_MSG_CHECKING([Guile site module directory])
 AC_ARG_WITH([guile-site-dir],
   [AS_HELP_STRING([--with-guile-site-dir=DIR],

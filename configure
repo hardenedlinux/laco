@@ -2071,6 +2071,21 @@ printf "%s\n" "no" >&6; }
        as_fn_error $? "Guile cannot be executed" "$LINENO" 5
 fi
 
+{ printf "%s\n" "$as_me:${as_lineno-$LINENO}: checking Guile installation prefix" >&5
+printf %s "checking Guile installation prefix... " >&6; }
+guile_prefix=$(dirname "$(dirname "$GUILE")")
+case " $ac_configure_args " in #(
+  *--prefix=*) :
+     ;; #(
+  *) :
+    if test -n "$guile_prefix"
+then :
+  prefix="$guile_prefix"
+fi ;;
+esac
+{ printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: $prefix" >&5
+printf "%s\n" "$prefix" >&6; }
+
 { printf "%s\n" "$as_me:${as_lineno-$LINENO}: checking Guile site module directory" >&5
 printf %s "checking Guile site module directory... " >&6; }
 

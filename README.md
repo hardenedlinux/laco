@@ -120,12 +120,13 @@ make check-r7rs ANIMULA_VM=/path/to/animula-vm
 ## Install
 
 ```sh
-./configure --prefix=/usr
+./configure            # defaults to Guile's prefix (/usr on Debian/Ubuntu)
 make install
 ```
 
 Modules are installed into Guile's site directories; the executable is
-installed into `$(prefix)/bin`.  `make uninstall` removes them.
+installed into `$(prefix)/bin`.  `./configure --prefix=DIR` overrides the
+prefix.  `make uninstall` removes them.
 
 ## Versioning
 
