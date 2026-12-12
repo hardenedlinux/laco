@@ -50,7 +50,7 @@ AS_IF([test -z "$guileobjectdir"],
 AC_MSG_RESULT([$guileobjectdir])
 
 . "$srcdir/.LACO-VERSION"
-LACO_VERSION="$PACKAGE_VERSION"
+VERSION="$PACKAGE_VERSION"
 
 AC_SUBST([GUILE])
 AC_SUBST([GUILD])
