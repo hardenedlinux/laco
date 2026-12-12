@@ -70,7 +70,7 @@
 
 (define (gen-version-bv)
   ;; TODO: Add version management
-  #vu8(0 5 0))
+  #vu8(0 6 1))
 
 (define *head* #vu8(76 69 70)) ; LEF
 (define (gen-lef port m g p c)
