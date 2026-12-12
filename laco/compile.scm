@@ -336,6 +336,7 @@ Options:
          #f)))
     (cond
      ((->opt 'help) (show-help))
+     ((->opt 'version) (display-it laco-version))
      ((->opt 'options-list) (display-it (option-spec-str)))
      (else
       (parameterize ((output-file (->opt 'output))

@@ -21,6 +21,7 @@
   #:use-module (srfi srfi-1)
   #:use-module (laco records)
   #:use-module (laco lef-meta)
+  #:use-module (laco version)
   #:use-module ((rnrs) #:select (make-bytevector
                                  bytevector?
                                  bytevector-u32-set!
@@ -69,8 +70,7 @@
     bv))
 
 (define (gen-version-bv)
-  ;; TODO: Add version management
-  #vu8(0 6 1))
+  laco-version-bv)
 
 (define *head* #vu8(76 69 70)) ; LEF
 (define (gen-lef port m g p c)

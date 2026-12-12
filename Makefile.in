@@ -43,11 +43,23 @@ all: modules
 
 version: $(VERSION_SCM)
 
-# Regenerate the version module when the configured Makefile changes, or
-# after clean removes it.  Avoid touching it when its contents are unchanged.
-$(VERSION_SCM): Makefile
-	@tmp="$@.tmp"; \
-	printf '(define-module (laco version) #:export (laco-version))\n(define laco-version "Laco-%s")\n' "$(VERSION)" > "$$tmp"; \
+# Regenerate the version module from the single source of truth
+# (.LACO-VERSION) whenever it changes, or after clean removes it.
+# The LEF header carries the same numbers as a 3-byte version vector, so
+# laco/assembler.scm never needs a hand edit on release.
+# Avoid touching the output when its contents are unchanged.
+$(VERSION_SCM): $(abs_srcdir)/.LACO-VERSION
+	@set -e; . "$<"; \
+	ver="$$LACO_MAJOR_VERSION.$$LACO_MINOR_VERSION.$$LACO_MICRO_VERSION"; \
+	for n in $$LACO_MAJOR_VERSION $$LACO_MINOR_VERSION $$LACO_MICRO_VERSION; do \
+	  case "$$n" in \
+	    ''|*[!0-9]*) echo "invalid version component: '$$n'" >&2; exit 1 ;; \
+	  esac; \
+	  test "$$n" -le 255 || { echo "version component out of range (0-255): $$n" >&2; exit 1; }; \
+	done; \
+	tmp="$@.tmp"; \
+	printf '(define-module (laco version) #:export (laco-version laco-version-bv))\n(define laco-version "Laco-%s")\n(define laco-version-bv #vu8(%s %s %s))\n' \
+	  "$$ver" "$$LACO_MAJOR_VERSION" "$$LACO_MINOR_VERSION" "$$LACO_MICRO_VERSION" > "$$tmp"; \
 	if test -r "$@" && cmp -s "$$tmp" "$@"; then \
 	  rm -f "$$tmp"; \
 	else \

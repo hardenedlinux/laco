@@ -3,7 +3,7 @@ dnl -*- Autoconf -*-
 dnl Laco uses plain Autoconf and GNU make.  No Automake, Hall, or Guix.
 AC_PREREQ([2.69])
 AC_INIT([laco],
-m4_esyscmd([build-aux/git-version-gen .tarball-version]),
+m4_esyscmd([sed -n 's/^LACO_EFFECTIVE_VERSION=//p' .LACO-VERSION | head -1 | tr -d '\n']),
 [https://github.com/hardenedlinux/laco/issues])
 AC_CONFIG_SRCDIR([laco])
 AC_CONFIG_AUX_DIR([build-aux])

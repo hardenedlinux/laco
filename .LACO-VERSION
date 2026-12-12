@@ -1,6 +1,7 @@
 # -*-shell-script-*-
 
-# Note: `LACO_VERSION' is defined in `configure.ac' using `git-version-gen'.
+# Note: this file is the single source of truth for the version.
+# configure.ac, laco/version.scm and the LEF version vector derive from it.
 LACO_MAJOR_VERSION=0
 LACO_MINOR_VERSION=6
 LACO_MICRO_VERSION=1

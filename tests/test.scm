@@ -82,6 +82,9 @@
 (check "Global List 1" "global-list-1")
 (check "Exprs in the mid of definition" "expr-in-mid-defs")
 (check "Raise" "raise")
+;; animula-ng rejects raise-continuable in both tiers by design
+;; (spec/isa-spec.scm, prim 47); keep the case visible as XFAIL.
+(test-expect-fail (test-match-name "raise-cont"))
 (check "Raise continuable" "raise-cont")
 (check "Re-define toplevel" "redefine")
 (check "Bytevector Operations" "bytevector")
