@@ -1,0 +1,34 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -qq -y install texinfo guile-3.0 guile-3.0-dev build-essential automake git autoconf libtool gettext libc6-dev-i386
+
+      - name: Build animula VM
+        run: |
+          git clone --depth 1 https://gitlab.com/hardenedlinux/animula-linux.git
+          cd animula-linux
+          git clone --depth 1 https://gitlab.com/hardenedlinux/animula.git
+          make -j"$(nproc)"
+          echo "ANIMULA_VM_PATH=$(pwd)" >> "$GITHUB_ENV"
+
+      - name: Configure and build laco
+        run: |
+          ./configure
+          make -j"$(nproc)"
+
+      - name: Run test suite
+        run: make check
