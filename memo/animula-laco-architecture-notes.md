@@ -1,5 +1,16 @@
 # Animula + laco: architecture notes (accumulated understanding)
 
+> **Status Note (2026-12-28):** The Animula VM sections below describe the
+> **legacy** `animula` C VM (`Object`, `bytecode.h`, `ADDRESS_64`). The current
+> runtime target is **`animula-ng`** (`github.com/hardenedlinux/animula-ng`):
+> - **Single-source ISA:** `spec/isa-spec.scm` drives both `animula-ng`
+>   (`core/prim_table.h`) and `laco` (`laco/prim-helpers.scm`).
+> - **VM model:** `an_obj` handle-based values, `full` and `kernel` (`vos/boom`)
+>   tiers, `core/verify.c` static bytecode verifier, `mas` (`core/heap.c`) and
+>   `obg-ng` (`core/heap_obg.c`) GC backends.
+> - **Hardware libraries:** `(animula gpio)`, `(animula i2c)`, and
+>   `(animula spi)` in `laco/lib/animula/` wrap integer-indexed VOS primitives.
+
 Working notes on how the two projects fit together, for continuity across
 sessions. This is descriptive ("here's what exists and how it behaves"),
 not prescriptive — see `animula-gc-memo.md` for the GC-specific design

@@ -1,5 +1,17 @@
 # Animula GC: Design Memo (working notes, not an ADR)
 
+> **Status Note (2026-12-28):** The notes below describe the **legacy** `animula`
+> C VM (`USE_TINY_GC` / `USE_OBG_GC`, `Object` with raw `void *value` pointers).
+> In the current **`animula-ng`** VM (`github.com/hardenedlinux/animula-ng`),
+> the heap and GC have been redesigned:
+> - **Default GC (`GC=mas`, `core/heap.c`):** mark-and-sweep over a flat word
+>   heap using 32-bit `an_obj` handles (zero raw C pointers in VM objects).
+> - **Generational GC (`GC=obg`, `core/heap_obg.c`, `OBG-NG`):** 7 size-class
+>   caches (`4, 8, 16, 32, 64, 128, 256` words + large), `mut_string` /
+>   `mut_bytevector` / `vector` / `pair` / `closure` all managed uniformly in
+>   the same handle heap (no `mut_string` leak), `8 objs/alloc` minor step and
+>   `1 major / 8 minors` cadence. Used on Alonzo (`ALONZO_GC=obg`) and Linux.
+
 This is a living memo, not a frozen design doc. It records the reasoning we
 worked out this session so a future session (human or Claude) doesn't have to
 re-derive it from scratch. Treat every "current" statement as "current as of
