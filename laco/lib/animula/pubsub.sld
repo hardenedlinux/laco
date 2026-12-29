@@ -2,11 +2,16 @@
 ;; (animula pubsub) -- unified topic pub/sub abstraction over:
 ;;   'local  in-process routing (callbacks + Actor mailboxes)
 ;;   'mqtt   TCP MQTT 3.1.1 broker via (animula mqtt)
+;;   'mqtts  TLS 1.2+ MQTT 3.1.1 broker via (animula mqtt)
 ;;   'ble    Alonzo multiplexed FT_PUBSUB (0x20) frames via link-send!/link-recv
 ;;
-;; Bus representation: #(an-bus kind handle subs actors)
-;;   subs   = ((topic . handler-proc) ...)
-;;   actors = ((topic . actor-pid) ...)
+;; Bus representation: #(an-bus kind handle subs actors state next-pid)
+;;   kind     = 'local | 'mqtt | 'mqtts | 'ble
+;;   handle   = #f (local/closed) | sd (mqtt/mqtts) | #t (ble)
+;;   subs     = ((topic . handler-proc) ...)  (max 16)
+;;   actors   = ((topic . actor-pid) ...)     (max 8)
+;;   state    = 'open | 'degraded | 'closed
+;;   next-pid = 1..65535 (wraps 65535 -> 1)
 
 (define-library (animula pubsub)
   (laco-tier full)
@@ -15,6 +20,9 @@
    bus-open-mqtt
    bus-open-mqtts
    bus-open-ble
+   bus-transport
+   bus-state
+   bus-tls?
    bus-publish
    bus-subscribe
    bus-bind-actor!
@@ -32,9 +40,12 @@
     (define %bus-tag (quote an-bus))
     (define %op-pub 1)
     (define %op-sub 2)
+    (define %max-subs 16)
+    (define %max-actors 8)
+    (define %max-ble-frame 240)
 
     (define (%make-bus kind handle)
-      (vector %bus-tag kind handle (quote ()) (quote ())))
+      (vector %bus-tag kind handle (quote ()) (quote ()) (quote open) 1))
 
     (define (bus-open-local)
       (%make-bus (quote local) #f))
@@ -48,11 +59,33 @@
     (define (bus-open-mqtts host port client-id ca-pem)
       (let ((sd (mqtt-connect-tls host port client-id ca-pem)))
         (if sd
-            (%make-bus (quote mqtt) sd)
+            (%make-bus (quote mqtts) sd)
             #f)))
 
     (define (bus-open-ble)
       (%make-bus (quote ble) #t))
+
+    (define (bus-transport bus)
+      (vector-ref bus 1))
+
+    (define (bus-state bus)
+      (vector-ref bus 5))
+
+    (define (bus-tls? bus)
+      (and (not (eq? (vector-ref bus 5) (quote closed)))
+           (eq? (vector-ref bus 1) (quote mqtts))))
+
+    (define (%bus-open? bus)
+      (eq? (vector-ref bus 5) (quote open)))
+
+    (define (%bus-mqtt-kind? kind)
+      (or (eq? kind (quote mqtt))
+          (eq? kind (quote mqtts))))
+
+    (define (%bus-next-pid! bus)
+      (let ((pid (vector-ref bus 6)))
+        (vector-set! bus 6 (if (>= pid 65535) 1 (+ pid 1)))
+        pid))
 
     (define (%call-sub entry topic payload)
       (if (equal? (car entry) topic)
@@ -83,17 +116,20 @@
       (%dispatch-actors (vector-ref bus 4) topic payload)
       (cons topic payload))
 
+    ;; Returns #f if topic or total frame exceeds ALONZO_FRAME_MAX_PAYLOAD (240 B).
     (define (%encode-ble-frame op topic payload)
       (let ((tb (string->bytes topic))
             (pb (if (bytevector? payload) payload (string->bytes payload))))
         (let ((tlen (bytevector-length tb))
               (plen (bytevector-length pb)))
-          (let ((hdr (make-bytevector 2 0)))
-            (bytevector-u8-set! hdr 0 op)
-            (bytevector-u8-set! hdr 1 tlen)
-            (if (= plen 0)
-                (bytes-append hdr tb)
-                (bytes-append hdr (bytes-append tb pb)))))))
+          (if (or (> tlen 238) (> (+ 2 (+ tlen plen)) %max-ble-frame))
+              #f
+              (let ((hdr (make-bytevector 2 0)))
+                (bytevector-u8-set! hdr 0 op)
+                (bytevector-u8-set! hdr 1 tlen)
+                (if (= plen 0)
+                    (bytes-append hdr tb)
+                    (bytes-append hdr (bytes-append tb pb))))))))
 
     (define (%decode-ble-pub bv)
       (let ((n (bytevector-length bv)))
@@ -107,65 +143,105 @@
                       (cons (bytes->string (%bytevector-copy bv 2 (+ 2 tlen)))
                             (bytes->string (%bytevector-copy bv (+ 2 tlen) n)))))))))
 
-    (define (bus-subscribe bus topic handler)
-      (vector-set! bus 3 (cons (cons topic handler) (vector-ref bus 3)))
+    (define (%remote-subscribe! bus topic)
       (let ((kind (vector-ref bus 1))
             (h (vector-ref bus 2)))
         (cond
-         ((eq? kind (quote mqtt))
-          (mqtt-subscribe h topic))
+         ((%bus-mqtt-kind? kind)
+          (let ((pid (%bus-next-pid! bus)))
+            (let ((res (mqtt-subscribe-ex
+                        h topic pid
+                        (lambda (t p) (%dispatch-all bus t p)))))
+              (if (eq? res (quote eof))
+                  (begin
+                    (vector-set! bus 5 (quote degraded))
+                    #f)
+                  (eq? res #t)))))
          ((eq? kind (quote ble))
-          (if (link-send! (%encode-ble-frame %op-sub topic #u8())) #t #f))
+          (let ((frame (%encode-ble-frame %op-sub topic #u8())))
+            (if (not frame)
+                #f
+                (if (link-send! frame) #t #f))))
          (else #t))))
 
+    ;; Atomic subscribe: commit handler only if remote subscribe succeeds.
+    (define (bus-subscribe bus topic handler)
+      (if (not (%bus-open? bus))
+          #f
+          (if (>= (length (vector-ref bus 3)) %max-subs)
+              #f
+              (if (%remote-subscribe! bus topic)
+                  (begin
+                    (vector-set! bus 3 (cons (cons topic handler) (vector-ref bus 3)))
+                    #t)
+                  #f))))
+
+    ;; Atomic actor bind: commit binding only if remote subscribe succeeds.
     (define (bus-bind-actor! bus topic pid)
-      (vector-set! bus 4 (cons (cons topic pid) (vector-ref bus 4)))
-      (let ((kind (vector-ref bus 1))
-            (h (vector-ref bus 2)))
-        (cond
-         ((eq? kind (quote mqtt))
-          (mqtt-subscribe h topic))
-         ((eq? kind (quote ble))
-          (if (link-send! (%encode-ble-frame %op-sub topic #u8())) #t #f))
-         (else #t))))
+      (if (not (%bus-open? bus))
+          #f
+          (if (>= (length (vector-ref bus 4)) %max-actors)
+              #f
+              (if (%remote-subscribe! bus topic)
+                  (begin
+                    (vector-set! bus 4 (cons (cons topic pid) (vector-ref bus 4)))
+                    #t)
+                  #f))))
 
     (define (bus-publish bus topic payload)
-      (let ((kind (vector-ref bus 1))
-            (h (vector-ref bus 2)))
-        (cond
-         ((eq? kind (quote local))
-          (%dispatch-all bus topic payload)
-          #t)
-         ((eq? kind (quote mqtt))
-          (mqtt-publish h topic payload))
-         ((eq? kind (quote ble))
-          (if (link-send! (%encode-ble-frame %op-pub topic payload)) #t #f))
-         (else #f))))
+      (if (not (%bus-open? bus))
+          #f
+          (let ((kind (vector-ref bus 1))
+                (h (vector-ref bus 2)))
+            (cond
+             ((eq? kind (quote local))
+              (%dispatch-all bus topic payload)
+              #t)
+             ((%bus-mqtt-kind? kind)
+              (mqtt-publish h topic payload))
+             ((eq? kind (quote ble))
+              (let ((frame (%encode-ble-frame %op-pub topic payload)))
+                (if (not frame)
+                    #f
+                    (if (link-send! frame) #t #f))))
+             (else #f)))))
 
     (define (bus-poll bus timeout-ms)
-      (let ((kind (vector-ref bus 1))
-            (h (vector-ref bus 2)))
-        (cond
-         ((eq? kind (quote mqtt))
-          (let ((ev (mqtt-poll h timeout-ms)))
-            (if (pair? ev)
-                (%dispatch-all bus (car ev) (cdr ev))
-                ev)))
-         ((eq? kind (quote ble))
-          (let ((bv (link-recv timeout-ms)))
-            (if (or (not bv) (= (bytevector-length bv) 0))
-                #f
-                (let ((ev (%decode-ble-pub bv)))
-                  (if (pair? ev)
-                      (%dispatch-all bus (car ev) (cdr ev))
-                      #f)))))
-         (else #f))))
+      (if (not (%bus-open? bus))
+          #f
+          (let ((kind (vector-ref bus 1))
+                (h (vector-ref bus 2)))
+            (cond
+             ((%bus-mqtt-kind? kind)
+              (let ((ev (mqtt-poll h timeout-ms)))
+                (cond
+                 ((eq? ev (quote eof))
+                  (vector-set! bus 5 (quote degraded))
+                  (quote eof))
+                 ((pair? ev)
+                  (%dispatch-all bus (car ev) (cdr ev)))
+                 (else ev))))
+             ((eq? kind (quote ble))
+              (let ((bv (link-recv timeout-ms)))
+                (if (or (not bv) (= (bytevector-length bv) 0))
+                    #f
+                    (let ((ev (%decode-ble-pub bv)))
+                      (if (pair? ev)
+                          (%dispatch-all bus (car ev) (cdr ev))
+                          #f)))))
+             (else #f)))))
 
+    ;; Idempotent close: tears down handle once and marks bus closed.
     (define (bus-close bus)
-      (let ((kind (vector-ref bus 1))
-            (h (vector-ref bus 2)))
-        (vector-set! bus 3 (quote ()))
-        (vector-set! bus 4 (quote ()))
-        (if (eq? kind (quote mqtt))
-            (mqtt-disconnect h)
-            #t)))))
+      (if (eq? (vector-ref bus 5) (quote closed))
+          #t
+          (let ((kind (vector-ref bus 1))
+                (h (vector-ref bus 2)))
+            (vector-set! bus 1 (quote local))
+            (vector-set! bus 2 #f)
+            (vector-set! bus 3 (quote ()))
+            (vector-set! bus 4 (quote ()))
+            (vector-set! bus 5 (quote closed))
+            (if (and (%bus-mqtt-kind? kind) h)
+                (mqtt-disconnect h)
+                #t))))))

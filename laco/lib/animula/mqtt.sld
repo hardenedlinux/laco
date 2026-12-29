@@ -9,6 +9,7 @@
    mqtt-connect-tls
    mqtt-publish
    mqtt-subscribe
+   mqtt-subscribe-ex
    mqtt-poll
    mqtt-ping
    mqtt-disconnect)
@@ -46,29 +47,80 @@
             (rl (%enc-rem-len-loop (bytevector-length payload) (quote ()))))
         (bytes-append h (bytes-append rl payload))))
 
+    ;; Returns: bytevector of exact length `need`, 'eof on peer close, or #f on timeout/error.
     (define (%read-exact sd need timeout-ms acc)
       (let ((got (bytevector-length acc)))
         (if (>= got need)
             acc
             (let ((chunk (sock-recv sd (- need got) timeout-ms)))
-              (if (or (not chunk) (= (bytevector-length chunk) 0))
-                  #f
-                  (%read-exact sd need timeout-ms (bytes-append acc chunk)))))))
+              (cond
+               ((not chunk) #f)
+               ((= (bytevector-length chunk) 0) (quote eof))
+               (else (%read-exact sd need timeout-ms (bytes-append acc chunk))))))))
 
     (define (%read-rem-len sd timeout-ms mult val)
       (let ((b (%read-exact sd 1 timeout-ms #u8())))
-        (if (not b)
-            #f
-            (let ((d (bytevector-u8-ref b 0)))
-              (let ((nv (+ val (* (modulo d 128) mult))))
-                (if (< d 128)
-                    nv
-                    (if (> mult 2097152)
-                        #f
-                        (%read-rem-len sd timeout-ms (* mult 128) nv))))))))
+        (cond
+         ((eq? b (quote eof)) (quote eof))
+         ((not b) #f)
+         (else
+          (let ((d (bytevector-u8-ref b 0)))
+            (let ((nv (+ val (* (modulo d 128) mult))))
+              (if (< d 128)
+                  nv
+                  (if (> mult 2097152)
+                      #f
+                      (%read-rem-len sd timeout-ms (* mult 128) nv)))))))))
 
     (define (%bv-slice bv start end)
       (%bytevector-copy bv start end))
+
+    (define (%decode-publish body rlen)
+      (if (< rlen 2)
+          (quote other)
+          (let ((tlen (+ (* (bytevector-u8-ref body 0) 256)
+                         (bytevector-u8-ref body 1))))
+            (if (> (+ 2 tlen) rlen)
+                (quote other)
+                (cons (bytes->string (%bv-slice body 2 (+ 2 tlen)))
+                      (bytes->string (%bv-slice body (+ 2 tlen) rlen)))))))
+
+    (define (%decode-suback body rlen)
+      (if (< rlen 3)
+          (quote other)
+          (let ((pid (+ (* (bytevector-u8-ref body 0) 256)
+                        (bytevector-u8-ref body 1)))
+                (rc (bytevector-u8-ref body 2)))
+            (list (quote suback) pid rc))))
+
+    ;; Read one complete MQTT control packet without desyncing the TCP stream.
+    ;; Returns:
+    ;;   (cons topic-str payload-str) for PUBLISH
+    ;;   (list 'suback pid rc)        for SUBACK
+    ;;   'pingresp                    for PINGRESP
+    ;;   'eof                         on peer close
+    ;;   #f                           on timeout or I/O error
+    ;;   'other                       for other valid packets
+    (define (%mqtt-read-packet sd timeout-ms)
+      (let ((h (%read-exact sd 1 timeout-ms #u8())))
+        (cond
+         ((eq? h (quote eof)) (quote eof))
+         ((not h) #f)
+         (else
+          (let ((ptype (quotient (bytevector-u8-ref h 0) 16))
+                (rlen (%read-rem-len sd timeout-ms 1 0)))
+            (cond
+             ((eq? rlen (quote eof)) (quote eof))
+             ((not rlen) #f)
+             (else
+              (let ((body (if (= rlen 0) #u8() (%read-exact sd rlen timeout-ms #u8()))))
+                (cond
+                 ((eq? body (quote eof)) (quote eof))
+                 ((not body) #f)
+                 ((= ptype 3) (%decode-publish body rlen))
+                 ((= ptype 9) (%decode-suback body rlen))
+                 ((= ptype 13) (quote pingresp))
+                 (else (quote other)))))))))))
 
     ;; Connect to MQTT 3.1.1 broker (clean session, keepalive=60s).
     ;; Returns socket descriptor on success, #f on failure.
@@ -83,7 +135,7 @@
             (if (not (sock-send-all sd pkt))
                 (begin (sock-close sd) #f)
                 (let ((ack (%read-exact sd 4 3000 #u8())))
-                  (if (and ack
+                  (if (and (bytevector? ack)
                            (= (bytevector-u8-ref ack 0) 32)
                            (= (bytevector-u8-ref ack 1) 2)
                            (= (bytevector-u8-ref ack 3) 0))
@@ -107,16 +159,41 @@
         (let ((pkt (%packet 48 (bytes-append (%encode-str topic) pl))))
           (if (sock-send-all sd pkt) #t #f))))
 
+    (define (%await-suback sd pid on-publish tries)
+      (if (<= tries 0)
+          #f
+          (let ((pkt (%mqtt-read-packet sd 3000)))
+            (cond
+             ((eq? pkt (quote eof)) (quote eof))
+             ((not pkt) #f)
+             ((and (pair? pkt) (eq? (car pkt) (quote suback)))
+              (let ((got-pid (car (cdr pkt)))
+                    (rc (car (cdr (cdr pkt)))))
+                (if (= got-pid pid)
+                    (< rc 128)
+                    (%await-suback sd pid on-publish (- tries 1)))))
+             ((and (pair? pkt) (string? (car pkt)))
+              (on-publish (car pkt) (cdr pkt))
+              (%await-suback sd pid on-publish (- tries 1)))
+             (else
+              (%await-suback sd pid on-publish (- tries 1)))))))
+
+    ;; Subscribe with explicit Packet ID (1..65535) and callback for any
+    ;; in-flight PUBLISH arriving before SUBACK.
+    ;; Returns #t on SUBACK success, 'eof on peer close, #f on failure/reject.
+    (define (mqtt-subscribe-ex sd topic pid on-publish)
+      (if (or (< pid 1) (> pid 65535))
+          #f
+          (let ((pid-bv (%u16-bv pid))
+                (qos (make-bytevector 1 0)))
+            (let ((pkt (%packet 130 (bytes-append pid-bv (bytes-append (%encode-str topic) qos)))))
+              (if (not (sock-send-all sd pkt))
+                  #f
+                  (%await-suback sd pid on-publish 16))))))
+
     (define (mqtt-subscribe sd topic)
-      (let ((pid (%u16-bv 1))
-            (qos (make-bytevector 1 0)))
-        (let ((pkt (%packet 130 (bytes-append pid (bytes-append (%encode-str topic) qos)))))
-          (if (not (sock-send-all sd pkt))
-              #f
-              (let ((ack (%read-exact sd 5 3000 #u8())))
-                (if (and ack (= (bytevector-u8-ref ack 0) 144))
-                    #t
-                    #f))))))
+      (let ((res (mqtt-subscribe-ex sd topic 1 (lambda (t p) #t))))
+        (eq? res #t)))
 
     (define (mqtt-ping sd)
       (let ((pkt (make-bytevector 2 0)))
@@ -131,31 +208,12 @@
 
     ;; Poll next incoming packet. Returns:
     ;;   (cons topic-str payload-str) for PUBLISH
-    ;;   'pingresp for PINGRESP
-    ;;   #f on timeout or error
+    ;;   'pingresp                    for PINGRESP
+    ;;   'eof                         on peer close
+    ;;   #f                           on timeout or error
+    ;;   'other                       for other packets
     (define (mqtt-poll sd timeout-ms)
-      (let ((h (%read-exact sd 1 timeout-ms #u8())))
-        (if (not h)
-            #f
-            (let ((ptype (quotient (bytevector-u8-ref h 0) 16))
-                  (rlen (%read-rem-len sd timeout-ms 1 0)))
-              (if (not rlen)
-                  #f
-                  (let ((body (if (= rlen 0) #u8() (%read-exact sd rlen timeout-ms #u8()))))
-                    (if (not body)
-                        #f
-                        (cond
-                         ((= ptype 3) ;; PUBLISH (QoS 0)
-                          (if (< rlen 2)
-                              #f
-                              (let ((tlen (+ (* (bytevector-u8-ref body 0) 256)
-                                             (bytevector-u8-ref body 1))))
-                                (if (> (+ 2 tlen) rlen)
-                                    #f
-                                    (cons (bytes->string (%bv-slice body 2 (+ 2 tlen)))
-                                          (bytes->string (%bv-slice body (+ 2 tlen) rlen)))))))
-                         ((= ptype 13) ;; PINGRESP
-                          (quote pingresp))
-                         (else
-                          (quote other))))))))))))
-
+      (let ((pkt (%mqtt-read-packet sd timeout-ms)))
+        (if (and (pair? pkt) (eq? (car pkt) (quote suback)))
+            (quote other)
+            pkt)))))
