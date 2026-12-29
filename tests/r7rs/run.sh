@@ -179,4 +179,111 @@ else
   echo "COMPILE FAIL (see $out/http.compile)"
   fail=1
 fi
+
+# Loopback MQTT 3.1.1 client/broker test over Linux VOS sockets.
+printf '%-20s ' "net-mqtt"
+mport=$((18200 + ($$ % 1000)))
+cat > "$out/mqtt-brk.scm" << EOF
+(import (scheme base) (animula net))
+(define (read-exact sd n acc)
+  (if (>= (bytevector-length acc) n)
+      acc
+      (let ((c (sock-recv sd (- n (bytevector-length acc)) 3000)))
+        (if (or (not c) (= (bytevector-length c) 0))
+            #f
+            (read-exact sd n (bytes-append acc c))))))
+(define (mk-bv2 a b)
+  (let ((v (make-bytevector 2 0)))
+    (bytevector-u8-set! v 0 a)
+    (bytevector-u8-set! v 1 b)
+    v))
+(define (mk-connack)
+  (let ((v (make-bytevector 4 0)))
+    (bytevector-u8-set! v 0 32)
+    (bytevector-u8-set! v 1 2)
+    (bytevector-u8-set! v 2 0)
+    (bytevector-u8-set! v 3 0)
+    v))
+(define (mk-suback)
+  (let ((v (make-bytevector 5 0)))
+    (bytevector-u8-set! v 0 144)
+    (bytevector-u8-set! v 1 3)
+    (bytevector-u8-set! v 2 0)
+    (bytevector-u8-set! v 3 1)
+    (bytevector-u8-set! v 4 0)
+    v))
+(define (expect-byte sd b msg)
+  (let ((buf (read-exact sd 2 #u8())))
+    (if (= (bytevector-u8-ref buf 0) b)
+        #t
+        (error msg))))
+(define (broker)
+  (let ((lsd (sock-listen $mport 2)))
+    (let ((csd (sock-accept lsd 5000)))
+      ;; 1. CONNECT -> CONNACK
+      (let ((ch (read-exact csd 2 #u8())))
+        (read-exact csd (bytevector-u8-ref ch 1) #u8())
+        (sock-send-all csd (mk-connack))
+        ;; 2. SUBSCRIBE -> SUBACK
+        (let ((sh (read-exact csd 2 #u8())))
+          (read-exact csd (bytevector-u8-ref sh 1) #u8())
+          (sock-send-all csd (mk-suback))
+          ;; 3. PUBLISH -> echo back
+          (let ((ph (read-exact csd 2 #u8())))
+            (let ((pb (read-exact csd (bytevector-u8-ref ph 1) #u8())))
+              (sock-send-all csd (bytes-append ph pb))
+              ;; 4. PINGREQ -> PINGRESP
+              (expect-byte csd 192 "expected PINGREQ")
+              (sock-send-all csd (mk-bv2 208 0))
+              ;; 5. DISCONNECT
+              (expect-byte csd 224 "expected DISCONNECT")
+              (sock-close csd)
+              (sock-close lsd)
+              (display "BRK-OK\n"))))))))
+(broker)
+EOF
+cat > "$out/mqtt-cli.scm" << EOF
+(import (scheme base) (animula mqtt) (animula json))
+(define (check ok msg)
+  (if ok #t (error msg)))
+(define (client)
+  (let ((sd (mqtt-connect "127.0.0.1" $mport "an-test")))
+    (check sd "mqtt-connect failed")
+    (check (mqtt-subscribe sd "iot/temp") "mqtt-subscribe failed")
+    (check (mqtt-publish sd "iot/temp" (json-stringify (list (cons "t" 25))))
+           "mqtt-publish failed")
+    (let ((msg (mqtt-poll sd 3000)))
+      (check (and (pair? msg)
+                  (equal? (car msg) "iot/temp")
+                  (= (json-ref (json-parse (cdr msg)) "t" -1) 25))
+             "mqtt-poll publish mismatch"))
+    (check (mqtt-ping sd) "mqtt-ping failed")
+    (check (eq? (mqtt-poll sd 3000) (quote pingresp))
+           "mqtt-poll pingresp mismatch")
+    (mqtt-disconnect sd)
+    (display "MQTT-OK\n")))
+(client)
+EOF
+if (cd "$top" && $laco -o "$out/mqtt-brk.lef" "$out/mqtt-brk.scm" && \
+    $laco -o "$out/mqtt-cli.lef" "$out/mqtt-cli.scm") \
+    > "$out/mqtt.compile" 2>&1; then
+  "$vm" "$out/mqtt-brk.lef" > "$out/mqtt-brk.out" 2>&1 &
+  bpid=$!
+  sleep 0.2
+  "$vm" "$out/mqtt-cli.lef" > "$out/mqtt-cli.out" 2>&1
+  mcrc=$?
+  wait "$bpid"
+  mbrc=$?
+  if [ "$mcrc" = 0 ] && [ "$mbrc" = 0 ] && \
+     [ "$(tail -n 1 "$out/mqtt-cli.out")" = "MQTT-OK" ] && \
+     [ "$(tail -n 1 "$out/mqtt-brk.out")" = "BRK-OK" ]; then
+    echo "PASS (2 passed, 0 failed)"
+  else
+    echo "FAIL (cli rc=$mcrc brk rc=$mbrc, see $out/mqtt-*.out)"
+    fail=1
+  fi
+else
+  echo "COMPILE FAIL (see $out/mqtt.compile)"
+  fail=1
+fi
 exit $fail
