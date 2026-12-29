@@ -51,6 +51,7 @@
    list->vector vector-fill! vector-copy vector-map vector-for-each
    make-bytevector bytevector-length bytevector-u8-ref bytevector-u8-set!
    bytevector-copy bytevector-copy! bytevector-append
+   utf8->string string->utf8
    ;; control
    map for-each values dynamic-wind make-parameter
    ;; exceptions
@@ -495,6 +496,19 @@
       (let ((start (if (pair? o) (car o) 0))
             (end (if (and (pair? o) (pair? (cdr o))) (cadr o) (bytevector-length from))))
         (%bytevector-copy! to at from start end)))
+    (define (utf8->string bv . o)
+      (let ((start (if (pair? o) (car o) 0))
+            (end (if (and (pair? o) (pair? (cdr o))) (cadr o) (bytevector-length bv))))
+        (let lp ((i (- end 1)) (acc '()))
+          (if (< i start)
+              (list->string acc)
+              (lp (- i 1) (cons (integer->char (bytevector-u8-ref bv i)) acc))))))
+    (define (string->utf8 s . o)
+      (let* ((start (if (pair? o) (car o) 0))
+             (end (if (and (pair? o) (pair? (cdr o))) (cadr o) (string-length s)))
+             (bv (%make-bytevector (- end start) 0)))
+        (do ((i start (+ i 1))) ((>= i end) bv)
+          (bytevector-u8-set! bv (- i start) (char->integer (string-ref s i))))))
 
     ;; ------------------------------------------------------------------
     (cond-expand

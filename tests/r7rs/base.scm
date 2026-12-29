@@ -41,6 +41,12 @@
   (test '#(0 1 4) (let ((v (make-vector 3 0))) (for-each (lambda (i) (vector-set! v i (* i i))) '(0 1 2)) v))
   (test 'b (cadr '(a b c)))
 
+  ;; bytevector <-> string (utf8->string / string->utf8)
+  (test '#u8(97 98 99) (string->utf8 "abc"))
+  (test '#u8(98 99) (string->utf8 "abcd" 1 3))
+  (test "abc" (utf8->string '#u8(97 98 99)))
+  (test "bc" (utf8->string '#u8(97 98 99 100) 1 3))
+
   (test-end))
 
 (run-tests)
