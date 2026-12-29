@@ -1,0 +1,98 @@
+;; SPDX-License-Identifier: GPL-3.0-or-later
+;; (animula sdd) -- Software-Defined Device (SDD) runtime helpers:
+;;   - JSON heartbeat reporting on sdd/<id>/heartbeat
+;;   - Device Shadow reporting on sdd/<id>/shadow/reported
+;;   - Gated policy hot-swap (requires signature + bytecode verify + monotonic version)
+;;   - Automatic/explicit rollback to prev-ver
+;;
+;; Device vector: #(an-sdd id fw-ver bus active-ver prev-ver policy-hash shadow)
+
+(define-library (animula sdd)
+  (laco-tier full)
+  (export
+   sdd-make-device
+   sdd-active-version
+   sdd-publish-heartbeat!
+   sdd-update-shadow!
+   sdd-shadow-ref
+   sdd-apply-policy!
+   sdd-rollback!)
+  (import (scheme base)
+          (animula json)
+          (animula pubsub))
+  (begin
+    (define %sdd-tag (quote an-sdd))
+
+    (define (sdd-make-device id fw-ver bus initial-ver)
+      (vector %sdd-tag id fw-ver bus initial-ver initial-ver ""
+              (list (cons "policy_ver" initial-ver))))
+
+    (define (sdd-active-version dev)
+      (vector-ref dev 4))
+
+    (define (%topic dev suffix)
+      (string-append "sdd/" (vector-ref dev 1) "/" suffix))
+
+    (define (%alist-replace xs key val)
+      (if (null? xs)
+          (list (cons key val))
+          (let ((entry (car xs)))
+            (if (equal? (car entry) key)
+                (cons (cons key val) (cdr xs))
+                (cons entry (%alist-replace (cdr xs) key val))))))
+
+    (define (sdd-update-shadow! dev key val)
+      (let ((updated (%alist-replace (vector-ref dev 7) key val)))
+        (vector-set! dev 7 updated)
+        (bus-publish (vector-ref dev 3)
+                     (%topic dev "shadow/reported")
+                     (json-stringify updated))))
+
+    (define (sdd-shadow-ref dev key default)
+      (json-ref (vector-ref dev 7) key default))
+
+    (define (sdd-publish-heartbeat! dev uptime-sec)
+      (let ((payload (json-stringify
+                      (list (cons "id" (vector-ref dev 1))
+                            (cons "fw" (vector-ref dev 2))
+                            (cons "policy_ver" (vector-ref dev 4))
+                            (cons "uptime" uptime-sec)))))
+        (bus-publish (vector-ref dev 3)
+                     (%topic dev "heartbeat")
+                     payload)))
+
+    (define (%publish-ack dev status ver reason)
+      (let ((payload (json-stringify
+                      (list (cons "status" status)
+                            (cons "version" ver)
+                            (cons "reason" reason)))))
+        (bus-publish (vector-ref dev 3)
+                     (%topic dev "ota/ack")
+                     payload)))
+
+    (define (sdd-apply-policy! dev new-ver policy-hash sig-ok? verify-ok?)
+      (let ((cur (vector-ref dev 4)))
+        (cond
+         ((not sig-ok?)
+          (%publish-ack dev "rejected" new-ver "unsigned")
+          #f)
+         ((not verify-ok?)
+          (%publish-ack dev "rejected" new-ver "verify-failed")
+          #f)
+         ((<= new-ver cur)
+          (%publish-ack dev "rejected" new-ver "downgrade")
+          #f)
+         (else
+          (vector-set! dev 5 cur)
+          (vector-set! dev 4 new-ver)
+          (vector-set! dev 6 policy-hash)
+          (sdd-update-shadow! dev "policy_ver" new-ver)
+          (%publish-ack dev "applied" new-ver "ok")
+          #t))))
+
+    (define (sdd-rollback! dev reason)
+      (let ((prev (vector-ref dev 5)))
+        (vector-set! dev 4 prev)
+        (sdd-update-shadow! dev "policy_ver" prev)
+        (%publish-ack dev "rolled-back" prev reason)
+        prev))))

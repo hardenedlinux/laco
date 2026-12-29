@@ -372,4 +372,73 @@ else
   echo "COMPILE FAIL (see $out/ps.compile)"
   fail=1
 fi
+
+# Loopback HTTPS (TLS 1.2+ with CA verification) test.
+printf '%-20s ' "net-tls"
+if command -v openssl >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
+  tport=$((18400 + ($$ % 1000)))
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+    -keyout "$out/key.pem" -out "$out/cert.pem" \
+    -days 1 -subj "/CN=127.0.0.1" \
+    -addext "subjectAltName=IP:127.0.0.1,DNS:localhost" \
+    >/dev/null 2>&1
+  cat > "$out/tls-srv.py" << PYEOF
+import http.server, ssl, sys
+port = int(sys.argv[1])
+cert, key = sys.argv[2], sys.argv[3]
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = b'{"tls":true}'
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *a):
+        pass
+httpd = http.server.HTTPServer(("127.0.0.1", port), H)
+ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+ctx.load_cert_chain(certfile=cert, keyfile=key)
+httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True)
+httpd.handle_request()
+PYEOF
+  cat > "$out/tls-cli.scm" << EOF
+(import (scheme base) (scheme file) (animula http) (animula json))
+(define (check ok msg)
+  (if ok #t (error msg)))
+(define (run-cli)
+  (let ((ca (call-with-input-file "$out/cert.pem"
+              (lambda (p) (read-string 4000 p)))))
+    (let ((resp (https-get "127.0.0.1" $tport "/health" ca)))
+      (check resp "https-get failed")
+      (check (= (http-status resp) 200) "https status")
+      (check (json-ref (json-parse (http-body resp)) "tls" #f) "https body")
+      (display "TLS-OK\n"))))
+(run-cli)
+EOF
+  if (cd "$top" && $laco -o "$out/tls-cli.lef" "$out/tls-cli.scm") \
+      > "$out/tls.compile" 2>&1; then
+    python3 "$out/tls-srv.py" "$tport" "$out/cert.pem" "$out/key.pem" \
+      > "$out/tls-srv.out" 2>&1 &
+    tpid=$!
+    sleep 0.3
+    "$vm" "$out/tls-cli.lef" > "$out/tls-cli.out" 2>&1
+    tcrc=$?
+    if [ "$tcrc" = 0 ] && [ "$(tail -n 1 "$out/tls-cli.out")" = "TLS-OK" ]; then
+      wait "$tpid"
+      echo "PASS (1 passed, 0 failed)"
+    else
+      kill "$tpid" 2>/dev/null || true
+      wait "$tpid" 2>/dev/null || true
+      echo "FAIL (cli rc=$tcrc, see $out/tls-cli.out)"
+      fail=1
+    fi
+  else
+    echo "COMPILE FAIL (see $out/tls.compile)"
+    fail=1
+  fi
+else
+  echo "SKIP (openssl or python3 missing)"
+fi
 exit $fail

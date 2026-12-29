@@ -89,4 +89,5 @@
     (231 wifi-disconnect! 0)
     (232 wifi-status 0)
     (233 link-send! 1)
-    (234 link-recv 1)))
+    (234 link-recv 1)
+    (235 sock-connect-tls 3)))

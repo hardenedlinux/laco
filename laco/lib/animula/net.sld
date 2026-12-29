@@ -5,6 +5,7 @@
   (laco-tier full)
   (export
    sock-connect
+   sock-connect-tls
    sock-listen
    sock-accept
    sock-recv
@@ -19,6 +20,7 @@
           (only (laco core)
                 %bytevector-copy
                 sock-connect
+                sock-connect-tls
                 sock-listen
                 sock-accept
                 sock-recv

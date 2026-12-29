@@ -8,6 +8,9 @@
    http-request
    http-get
    http-post
+   https-request
+   https-get
+   https-post
    http-parse-request
    http-response
    http-serve-once
@@ -169,6 +172,44 @@
 
     (define (http-post host port path body)
       (http-request host port "POST" path body 3000))
+
+    (define (https-request host port method path body ca-pem timeout-ms)
+      (let ((sd (sock-connect-tls host port ca-pem)))
+        (if (not sd)
+            #f
+            (let* ((bstr (if body body ""))
+                   (cl-hdr (if (> (string-length bstr) 0)
+                               (string-append "Content-Length: "
+                                              (%int->string (string-length bstr))
+                                              "\r\n")
+                               ""))
+                   (req (string-append
+                         method " " path " HTTP/1.1\r\n"
+                         "Host: " host "\r\n"
+                         "Connection: close\r\n"
+                         cl-hdr
+                         "\r\n"
+                         bstr))
+                   (sent (sock-send-all sd req))
+                   (raw (if sent (%read-http-msg sd timeout-ms) #f)))
+              (sock-close sd)
+              (if (not raw)
+                  #f
+                  (let* ((hdrs (car raw))
+                         (rbody (cdr raw))
+                         (sp1 (%find-sub hdrs " " 0))
+                         (code (if sp1
+                                   (%string->int
+                                    (substring hdrs (+ sp1 1)
+                                               (min (string-length hdrs) (+ sp1 4))))
+                                   0)))
+                    (vector code hdrs rbody)))))))
+
+    (define (https-get host port path ca-pem)
+      (https-request host port "GET" path "" ca-pem 5000))
+
+    (define (https-post host port path body ca-pem)
+      (https-request host port "POST" path body ca-pem 5000))
 
     ;; ------------------------------------------------------------------
     ;; HTTP/1.1 Server

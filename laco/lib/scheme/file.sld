@@ -193,18 +193,36 @@
     (define (read-line p)
       (%read-line-loop p (quote ())))
 
-    (define (%read-str-loop p k i acc)
-      (if (>= i k)
-          (list->string (reverse acc))
-          (let ((b (read-u8 p)))
-            (if (eof-object? b)
-                (if (null? acc)
-                    %eof-obj
-                    (list->string (reverse acc)))
-                (%read-str-loop p k (+ i 1) (cons (integer->char b) acc))))))
+    (define (%bv-range->str-loop bv i end acc)
+      (if (< i end)
+          (%bv-range->str-loop bv (+ i 1) end
+                              (cons (integer->char (bytevector-u8-ref bv i)) acc))
+          (list->string (reverse acc))))
+
+    (define (%read-str-chunks p rem parts)
+      (if (<= rem 0)
+          (if (null? parts)
+              ""
+              (apply string-append (reverse parts)))
+          (let ((buf (vector-ref p 6))
+                (pos (vector-ref p 7)))
+            (let ((avail (- (bytevector-length buf) pos)))
+              (if (> avail 0)
+                  (let ((take (if (< avail rem) avail rem)))
+                    (vector-set! p 7 (+ pos take))
+                    (%read-str-chunks
+                     p
+                     (- rem take)
+                     (cons (%bv-range->str-loop buf pos (+ pos take) (quote ()))
+                           parts)))
+                  (if (%refill! p)
+                      (%read-str-chunks p rem parts)
+                      (if (null? parts)
+                          %eof-obj
+                          (apply string-append (reverse parts)))))))))
 
     (define (read-string k p)
-      (%read-str-loop p k 0 (quote ())))
+      (%read-str-chunks p k (quote ())))
 
     (define (write-u8 b p)
       (let ((bv (make-bytevector 1 b)))

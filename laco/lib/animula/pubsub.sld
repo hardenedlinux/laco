@@ -13,6 +13,7 @@
   (export
    bus-open-local
    bus-open-mqtt
+   bus-open-mqtts
    bus-open-ble
    bus-publish
    bus-subscribe
@@ -40,6 +41,12 @@
 
     (define (bus-open-mqtt host port client-id)
       (let ((sd (mqtt-connect host port client-id)))
+        (if sd
+            (%make-bus (quote mqtt) sd)
+            #f)))
+
+    (define (bus-open-mqtts host port client-id ca-pem)
+      (let ((sd (mqtt-connect-tls host port client-id ca-pem)))
         (if sd
             (%make-bus (quote mqtt) sd)
             #f)))

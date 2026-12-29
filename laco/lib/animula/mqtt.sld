@@ -6,6 +6,7 @@
   (laco-tier full)
   (export
    mqtt-connect
+   mqtt-connect-tls
    mqtt-publish
    mqtt-subscribe
    mqtt-poll
@@ -71,26 +72,35 @@
 
     ;; Connect to MQTT 3.1.1 broker (clean session, keepalive=60s).
     ;; Returns socket descriptor on success, #f on failure.
+    (define (%mqtt-handshake sd client-id)
+      (let ((vh (%encode-str "MQTT")))
+        (let ((flags (make-bytevector 4 0)))
+          (bytevector-u8-set! flags 0 4)
+          (bytevector-u8-set! flags 1 2)
+          (bytevector-u8-set! flags 2 0)
+          (bytevector-u8-set! flags 3 60)
+          (let ((pkt (%packet 16 (bytes-append vh (bytes-append flags (%encode-str client-id))))))
+            (if (not (sock-send-all sd pkt))
+                (begin (sock-close sd) #f)
+                (let ((ack (%read-exact sd 4 3000 #u8())))
+                  (if (and ack
+                           (= (bytevector-u8-ref ack 0) 32)
+                           (= (bytevector-u8-ref ack 1) 2)
+                           (= (bytevector-u8-ref ack 3) 0))
+                      sd
+                      (begin (sock-close sd) #f))))))))
+
     (define (mqtt-connect host port client-id)
       (let ((sd (sock-connect host port)))
         (if (not sd)
             #f
-            (let ((vh (%encode-str "MQTT")))
-              (let ((flags (make-bytevector 4 0)))
-                (bytevector-u8-set! flags 0 4)   ;; Protocol level 4 (3.1.1)
-                (bytevector-u8-set! flags 1 2)   ;; Clean session
-                (bytevector-u8-set! flags 2 0)   ;; Keepalive hi
-                (bytevector-u8-set! flags 3 60)  ;; Keepalive lo (60s)
-                (let ((pkt (%packet 16 (bytes-append vh (bytes-append flags (%encode-str client-id))))))
-                  (if (not (sock-send-all sd pkt))
-                      (begin (sock-close sd) #f)
-                      (let ((ack (%read-exact sd 4 3000 #u8())))
-                        (if (and ack
-                                 (= (bytevector-u8-ref ack 0) 32)
-                                 (= (bytevector-u8-ref ack 1) 2)
-                                 (= (bytevector-u8-ref ack 3) 0))
-                            sd
-                            (begin (sock-close sd) #f))))))))))
+            (%mqtt-handshake sd client-id))))
+
+    (define (mqtt-connect-tls host port client-id ca-pem)
+      (let ((sd (sock-connect-tls host port ca-pem)))
+        (if (not sd)
+            #f
+            (%mqtt-handshake sd client-id))))
 
     (define (mqtt-publish sd topic payload)
       (let ((pl (if (bytevector? payload) payload (string->bytes payload))))

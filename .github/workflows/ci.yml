@@ -18,7 +18,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get -qq update
-          sudo apt-get -qq -y install texinfo guile-3.0 guile-3.0-dev build-essential git autoconf
+          sudo apt-get -qq -y install texinfo guile-3.0 guile-3.0-dev build-essential git autoconf libmbedtls-dev openssl
 
       - name: Build animula-ng (Linux VOS mas + obg)
         run: |
