@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [master]
 
+env:
+  ANIMULA_NG_REF: feat/vos-zephyr-alonzo
+
 jobs:
   test:
     runs-on: ubuntu-24.04
@@ -15,20 +18,35 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get -qq update
-          sudo apt-get -qq -y install texinfo guile-3.0 guile-3.0-dev build-essential automake git autoconf libtool gettext libc6-dev-i386
+          sudo apt-get -qq -y install texinfo guile-3.0 guile-3.0-dev build-essential git autoconf
 
-      - name: Build animula VM
+      - name: Build animula-ng (Linux VOS mas + obg)
         run: |
-          git clone --depth 1 https://gitlab.com/hardenedlinux/animula-linux.git
-          cd animula-linux
-          git clone --depth 1 https://gitlab.com/hardenedlinux/animula.git
+          if git ls-remote --exit-code --heads https://github.com/hardenedlinux/animula-ng.git "$ANIMULA_NG_REF" >/dev/null 2>&1; then
+            ref="$ANIMULA_NG_REF"
+          else
+            ref="master"
+          fi
+          echo "Using animula-ng ref: $ref"
+          git clone --depth 1 --branch "$ref" https://github.com/hardenedlinux/animula-ng.git /tmp/animula-ng
+          cd /tmp/animula-ng
+          git submodule update --init --depth 1 sonicboom-lite
           make -j"$(nproc)"
-          echo "ANIMULA_VM_PATH=$(pwd)" >> "$GITHUB_ENV"
+          make -j"$(nproc)" GC=obg SUFFIX=-obg build/linux-obg/animula-vm
+          echo "ANIMULA_MAS_DIR=/tmp/animula-ng/build/linux" >> "$GITHUB_ENV"
+          echo "ANIMULA_OBG_DIR=/tmp/animula-ng/build/linux-obg" >> "$GITHUB_ENV"
 
       - name: Configure and build laco
         run: |
           ./configure
           make -j"$(nproc)"
 
-      - name: Run test suite
-        run: make check
+      - name: Run laco test suite (mas)
+        run: |
+          ANIMULA_VM_PATH="$ANIMULA_MAS_DIR" make check
+          ANIMULA_VM="$ANIMULA_MAS_DIR/animula-vm" make check-r7rs
+
+      - name: Run laco test suite (obg-ng)
+        run: |
+          ANIMULA_VM_PATH="$ANIMULA_OBG_DIR" make check
+          ANIMULA_VM="$ANIMULA_OBG_DIR/animula-vm" make check-r7rs

@@ -125,4 +125,58 @@ else
   cat "$out/kernel-tiers.err"
   fail=1
 fi
+
+# Loopback HTTP/1.1 client/server test over Linux VOS sockets.
+printf '%-20s ' "net-http"
+port=$((18100 + ($$ % 1000)))
+cat > "$out/http-srv.scm" << EOF
+(import (scheme base) (animula http))
+(define (handler req)
+  (let ((m (http-req-method req))
+        (p (http-req-path req))
+        (b (http-req-body req)))
+    (cond
+     ((and (equal? m "GET") (equal? p "/hello"))
+      (http-response 200 "text/plain" "hi-animula"))
+     ((and (equal? m "POST") (equal? p "/echo"))
+      (http-response 200 "text/plain" b))
+     (else
+      (http-response 404 "text/plain" "not-found")))))
+(if (http-serve $port handler 2)
+    (display "SRV-OK\n")
+    (error "http-serve failed"))
+EOF
+cat > "$out/http-cli.scm" << EOF
+(import (scheme base) (animula http))
+(define r1 (http-get "127.0.0.1" $port "/hello"))
+(define r2 (http-post "127.0.0.1" $port "/echo" "esp-ok"))
+(if (and (= (http-status r1) 200)
+         (equal? (http-body r1) "hi-animula")
+         (= (http-status r2) 200)
+         (equal? (http-body r2) "esp-ok"))
+    (display "HTTP-OK\n")
+    (error "http client mismatch"))
+EOF
+if (cd "$top" && $laco -o "$out/http-srv.lef" "$out/http-srv.scm" && \
+    $laco -o "$out/http-cli.lef" "$out/http-cli.scm") \
+    > "$out/http.compile" 2>&1; then
+  "$vm" "$out/http-srv.lef" > "$out/http-srv.out" 2>&1 &
+  spid=$!
+  sleep 0.2
+  "$vm" "$out/http-cli.lef" > "$out/http-cli.out" 2>&1
+  crc=$?
+  wait "$spid"
+  src=$?
+  if [ "$crc" = 0 ] && [ "$src" = 0 ] && \
+     [ "$(tail -n 1 "$out/http-cli.out")" = "HTTP-OK" ] && \
+     [ "$(tail -n 1 "$out/http-srv.out")" = "SRV-OK" ]; then
+    echo "PASS (2 passed, 0 failed)"
+  else
+    echo "FAIL (cli rc=$crc srv rc=$src, see $out/http-*.out)"
+    fail=1
+  fi
+else
+  echo "COMPILE FAIL (see $out/http.compile)"
+  fail=1
+fi
 exit $fail
