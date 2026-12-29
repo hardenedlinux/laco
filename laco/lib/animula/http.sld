@@ -33,6 +33,8 @@
                 (loop (quotient v 10)
                       (cons (integer->char (+ 48 (modulo v 10))) acc))))))
 
+    (define %max-http-bytes 65536)
+
     (define (%string->int s)
       (let ((n (string-length s)))
         (let loop ((i 0) (acc 0) (seen #f))
@@ -83,13 +85,34 @@
               (list->string acc)
               (loop (- i 1) (cons (%char-lower (string-ref s i)) acc))))))
 
+    ;; Strict non-negative decimal parser for Content-Length.
+    ;; Returns integer on valid value, or #f on empty/negative/non-digit input.
+    (define (%parse-nonneg-int s)
+      (let ((n (string-length s)))
+        (let loop ((i 0) (acc 0) (seen #f) (trail #f))
+          (if (>= i n)
+              (if seen acc #f)
+              (let ((c (char->integer (string-ref s i))))
+                (cond
+                 ((and (not seen) (or (= c 32) (= c 9)))
+                  (loop (+ i 1) acc #f #f))
+                 ((and (not trail) (>= c 48) (<= c 57))
+                  (let ((nv (+ (* acc 10) (- c 48))))
+                    (if (> nv %max-http-bytes)
+                        #f
+                        (loop (+ i 1) nv #t #f))))
+                 ((and seen (or (= c 32) (= c 9)))
+                  (loop (+ i 1) acc #t #t))
+                 (else #f)))))))
+
     (define (%find-content-length hdrs)
       (let ((low (%string-lower hdrs)))
         (let ((pos (%find-sub low "content-length:" 0)))
           (if pos
-              (let ((nl (%find-sub low "\r\n" pos)))
-                (%string->int
-                 (substring low (+ pos 15) (if nl nl (string-length low)))))
+              (let* ((nl (%find-sub low "\r\n" pos))
+                     (raw (substring low (+ pos 15) (if nl nl (string-length low))))
+                     (v (%parse-nonneg-int raw)))
+                (if v v (quote bad-cl)))
               #f))))
 
     (define (%split-once s sep)
@@ -110,26 +133,30 @@
 
     (define (%read-http-msg sd timeout-ms)
       (let loop ((acc #u8()))
-        (let* ((s (bytes->string acc))
-               (hdr-end (%find-sub s "\r\n\r\n" 0)))
-          (if hdr-end
-              (let* ((hdrs (substring s 0 hdr-end))
-                     (rest (substring s (+ hdr-end 4) (string-length s)))
-                     (cl (%find-content-length hdrs)))
-                (if (or (not cl) (>= (string-length rest) cl))
-                    (cons hdrs (if cl (substring rest 0 cl) rest))
-                    (let ((chunk (sock-recv sd 512 timeout-ms)))
-                      (if (or (not chunk) (= (bytevector-length chunk) 0))
-                          (cons hdrs rest)
-                          (loop (bytes-append acc chunk))))))
-              (let ((chunk (sock-recv sd 512 timeout-ms)))
-                (cond
-                 ((not chunk) #f)
-                 ((= (bytevector-length chunk) 0)
-                  (if (= (bytevector-length acc) 0)
-                      #f
-                      (cons s "")))
-                 (else (loop (bytes-append acc chunk)))))))))
+        (if (> (bytevector-length acc) %max-http-bytes)
+            #f
+            (let* ((s (bytes->string acc))
+                   (hdr-end (%find-sub s "\r\n\r\n" 0)))
+              (if hdr-end
+                  (let* ((hdrs (substring s 0 hdr-end))
+                         (rest (substring s (+ hdr-end 4) (string-length s)))
+                         (cl (%find-content-length hdrs)))
+                    (cond
+                     ((eq? cl (quote bad-cl)) #f)
+                     ((not cl) (cons hdrs rest))
+                     ((> cl %max-http-bytes) #f)
+                     ((>= (string-length rest) cl)
+                      (cons hdrs (substring rest 0 cl)))
+                     (else
+                      (let ((chunk (sock-recv sd 512 timeout-ms)))
+                        (if (or (not chunk) (= (bytevector-length chunk) 0))
+                            #f
+                            (loop (bytes-append acc chunk)))))))
+                  (let ((chunk (sock-recv sd 512 timeout-ms)))
+                    (cond
+                     ((not chunk) #f)
+                     ((= (bytevector-length chunk) 0) #f)
+                     (else (loop (bytes-append acc chunk))))))))))
 
     ;; ------------------------------------------------------------------
     ;; HTTP/1.1 Client

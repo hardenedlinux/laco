@@ -105,6 +105,9 @@
       (if (vector-ref p 4)
           (begin
             (vector-set! p 4 #f)
+            (vector-set! p 5 #f)
+            (vector-set! p 6 #u8())
+            (vector-set! p 7 0)
             (%file-close (vector-ref p 3))
             #t)
           #t))
@@ -113,7 +116,7 @@
     (define (close-output-port p) (close-port p))
 
     (define (%refill! p)
-      (if (or (not (vector-ref p 4)) (vector-ref p 5))
+      (if (or (not (input-port-open? p)) (vector-ref p 5))
           #f
           (let ((chunk (%file-read (vector-ref p 3) %read-chunk)))
             (if (or (not chunk) (= (bytevector-length chunk) 0))
@@ -128,13 +131,15 @@
                   #t)))))
 
     (define (peek-u8 p)
-      (let ((buf (vector-ref p 6))
-            (pos (vector-ref p 7)))
-        (if (< pos (bytevector-length buf))
-            (bytevector-u8-ref buf pos)
-            (if (%refill! p)
-                (bytevector-u8-ref (vector-ref p 6) 0)
-                %eof-obj))))
+      (if (not (input-port-open? p))
+          %eof-obj
+          (let ((buf (vector-ref p 6))
+                (pos (vector-ref p 7)))
+            (if (< pos (bytevector-length buf))
+                (bytevector-u8-ref buf pos)
+                (if (%refill! p)
+                    (bytevector-u8-ref (vector-ref p 6) 0)
+                    %eof-obj)))))
 
     (define (read-u8 p)
       (let ((b (peek-u8 p)))
@@ -222,11 +227,15 @@
                           (apply string-append (reverse parts)))))))))
 
     (define (read-string k p)
-      (%read-str-chunks p k (quote ())))
+      (if (not (input-port-open? p))
+          %eof-obj
+          (%read-str-chunks p k (quote ()))))
 
     (define (write-u8 b p)
-      (let ((bv (make-bytevector 1 b)))
-        (%file-write (vector-ref p 3) bv)))
+      (if (not (output-port-open? p))
+          #f
+          (let ((bv (make-bytevector 1 b)))
+            (%file-write (vector-ref p 3) bv))))
 
     (define (%slice-bv bv off end total)
       (if (= off 0)
@@ -245,12 +254,14 @@
             (let ((step (if (< rem 512) rem 512)))
               (let ((chunk (%slice-bv bv off (+ off step) total)))
                 (let ((n (%file-write fd chunk)))
-                  (if n
+                  (if (if n (> n 0) #f)
                       (%write-bv-loop fd bv (+ off n) total)
                       #f)))))))
 
     (define (write-bytevector bv p)
-      (%write-bv-loop (vector-ref p 3) bv 0 (bytevector-length bv)))
+      (if (not (output-port-open? p))
+          #f
+          (%write-bv-loop (vector-ref p 3) bv 0 (bytevector-length bv))))
 
     (define (write-char c p)
       (write-u8 (char->integer c) p))
@@ -262,12 +273,14 @@
             (let ((step (if (< rem 512) rem 512)))
               (let ((chunk (%slice-str s off (+ off step) total)))
                 (let ((n (%file-write fd chunk)))
-                  (if n
+                  (if (if n (> n 0) #f)
                       (%write-str-loop fd s (+ off n) total)
                       #f)))))))
 
     (define (write-string s p)
-      (%write-str-loop (vector-ref p 3) s 0 (string-length s)))
+      (if (not (output-port-open? p))
+          #f
+          (%write-str-loop (vector-ref p 3) s 0 (string-length s))))
 
     (define (call-with-port p proc)
       (let ((res (proc p)))

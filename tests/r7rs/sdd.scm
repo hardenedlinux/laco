@@ -29,6 +29,9 @@
       (test #t (sdd-update-shadow! dev "mode" "eco"))
       (test "eco" (sdd-shadow-ref dev "mode" ""))
       (test "eco" (json-ref (json-parse (vector-ref sh 0)) "mode" ""))
+      ;; External shadow mutation of policy_ver must be rejected.
+      (test #f (sdd-update-shadow! dev "policy_ver" 99))
+      (test 1 (sdd-shadow-ref dev "policy_ver" -1))
 
       ;; Reject unsigned policy
       (test #f (sdd-apply-policy! dev 2 "abc" #f #t))
@@ -57,6 +60,16 @@
       (test "rolled-back" (json-ref (json-parse (vector-ref ack 0)) "status" "")))
 
     (bus-close bus))
+
+  ;; Plaintext BLE bus must reject remote policy apply (requires TLS or local).
+  (let ((ack2 (vector ""))
+        (ble (bus-open-ble)))
+    (bus-subscribe ble "sdd/node-2/ota/ack"
+                   (lambda (t p) (vector-set! ack2 0 p)))
+    (let ((dev2 (sdd-make-device "node-2" "0.6.1" ble 1)))
+      (test #f (sdd-apply-policy! dev2 2 "cafebabe" #t #t))
+      (test 1 (sdd-active-version dev2)))
+    (bus-close ble))
 
   (test-end))
 

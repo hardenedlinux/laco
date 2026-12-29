@@ -2,7 +2,7 @@
 ;; (animula sdd) -- Software-Defined Device (SDD) runtime helpers:
 ;;   - JSON heartbeat reporting on sdd/<id>/heartbeat
 ;;   - Device Shadow reporting on sdd/<id>/shadow/reported
-;;   - Gated policy hot-swap (requires signature + bytecode verify + monotonic version)
+;;   - Gated policy hot-swap (requires TLS/local bus + signature + bytecode verify + monotonic version)
 ;;   - Automatic/explicit rollback to prev-ver
 ;;
 ;; Device vector: #(an-sdd id fw-ver bus active-ver prev-ver policy-hash shadow)
@@ -22,10 +22,15 @@
           (animula pubsub))
   (begin
     (define %sdd-tag (quote an-sdd))
+    (define %max-policy-ver 65535)
 
     (define (sdd-make-device id fw-ver bus initial-ver)
-      (vector %sdd-tag id fw-ver bus initial-ver initial-ver ""
-              (list (cons "policy_ver" initial-ver))))
+      (if (or (not (integer? initial-ver))
+              (< initial-ver 1)
+              (> initial-ver %max-policy-ver))
+          (error "sdd: initial-ver must be in 1..65535" initial-ver)
+          (vector %sdd-tag id fw-ver bus initial-ver initial-ver ""
+                  (list (cons "policy_ver" initial-ver)))))
 
     (define (sdd-active-version dev)
       (vector-ref dev 4))
@@ -41,12 +46,19 @@
                 (cons (cons key val) (cdr xs))
                 (cons entry (%alist-replace (cdr xs) key val))))))
 
-    (define (sdd-update-shadow! dev key val)
+    (define (%set-shadow! dev key val)
       (let ((updated (%alist-replace (vector-ref dev 7) key val)))
         (vector-set! dev 7 updated)
         (bus-publish (vector-ref dev 3)
                      (%topic dev "shadow/reported")
                      (json-stringify updated))))
+
+    ;; Protect "policy_ver" from direct external mutation so shadow always
+    ;; mirrors sdd-active-version.
+    (define (sdd-update-shadow! dev key val)
+      (if (equal? key "policy_ver")
+          #f
+          (%set-shadow! dev key val)))
 
     (define (sdd-shadow-ref dev key default)
       (json-ref (vector-ref dev 7) key default))
@@ -70,9 +82,25 @@
                      (%topic dev "ota/ack")
                      payload)))
 
+    (define (%secure-bus? bus)
+      (and (eq? (bus-state bus) (quote open))
+           (or (bus-tls? bus)
+               (eq? (bus-transport bus) (quote local)))))
+
     (define (sdd-apply-policy! dev new-ver policy-hash sig-ok? verify-ok?)
-      (let ((cur (vector-ref dev 4)))
+      (let ((cur (vector-ref dev 4))
+            (bus (vector-ref dev 3)))
         (cond
+         ((not (%secure-bus? bus))
+          (if (eq? (bus-state bus) (quote open))
+              (%publish-ack dev "rejected" new-ver "no-tls")
+              #f)
+          #f)
+         ((or (not (integer? new-ver))
+              (< new-ver 1)
+              (> new-ver %max-policy-ver))
+          (%publish-ack dev "rejected" new-ver "invalid-version")
+          #f)
          ((not sig-ok?)
           (%publish-ack dev "rejected" new-ver "unsigned")
           #f)
@@ -86,13 +114,13 @@
           (vector-set! dev 5 cur)
           (vector-set! dev 4 new-ver)
           (vector-set! dev 6 policy-hash)
-          (sdd-update-shadow! dev "policy_ver" new-ver)
+          (%set-shadow! dev "policy_ver" new-ver)
           (%publish-ack dev "applied" new-ver "ok")
           #t))))
 
     (define (sdd-rollback! dev reason)
       (let ((prev (vector-ref dev 5)))
         (vector-set! dev 4 prev)
-        (sdd-update-shadow! dev "policy_ver" prev)
+        (%set-shadow! dev "policy_ver" prev)
         (%publish-ack dev "rolled-back" prev reason)
         prev))))

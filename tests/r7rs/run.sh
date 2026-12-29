@@ -147,10 +147,14 @@ cat > "$out/http-srv.scm" << EOF
     (error "http-serve failed"))
 EOF
 cat > "$out/http-cli.scm" << EOF
-(import (scheme base) (animula http))
+(import (scheme base) (animula net) (animula http))
+(define lcheck (sock-listen $((port + 50)) 1))
+(define bad-recv (sock-recv lcheck 8 10))
+(sock-close lcheck)
 (define r1 (http-get "127.0.0.1" $port "/hello"))
 (define r2 (http-post "127.0.0.1" $port "/echo" "esp-ok"))
-(if (and (= (http-status r1) 200)
+(if (and (not bad-recv)
+         (= (http-status r1) 200)
          (equal? (http-body r1) "hi-animula")
          (= (http-status r2) 200)
          (equal? (http-body r2) "esp-ok"))
