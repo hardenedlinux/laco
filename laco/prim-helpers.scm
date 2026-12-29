@@ -87,4 +87,6 @@
     (229 wdt-feed! 0)
     (230 wifi-connect! 3)
     (231 wifi-disconnect! 0)
-    (232 wifi-status 0)))
+    (232 wifi-status 0)
+    (233 link-send! 1)
+    (234 link-recv 1)))

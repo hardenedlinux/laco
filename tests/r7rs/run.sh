@@ -286,4 +286,90 @@ else
   echo "COMPILE FAIL (see $out/mqtt.compile)"
   fail=1
 fi
+
+# Loopback (animula pubsub) MQTT backend test.
+printf '%-20s ' "net-pubsub"
+pport=$((18300 + ($$ % 1000)))
+cat > "$out/ps-brk.scm" << EOF
+(import (scheme base) (animula net))
+(define (read-exact sd n acc)
+  (if (>= (bytevector-length acc) n)
+      acc
+      (let ((c (sock-recv sd (- n (bytevector-length acc)) 3000)))
+        (if (or (not c) (= (bytevector-length c) 0))
+            #f
+            (read-exact sd n (bytes-append acc c))))))
+(define (mk-connack)
+  (let ((v (make-bytevector 4 0)))
+    (bytevector-u8-set! v 0 32)
+    (bytevector-u8-set! v 1 2)
+    v))
+(define (mk-suback)
+  (let ((v (make-bytevector 5 0)))
+    (bytevector-u8-set! v 0 144)
+    (bytevector-u8-set! v 1 3)
+    (bytevector-u8-set! v 3 1)
+    v))
+(define (broker)
+  (let ((lsd (sock-listen $pport 2)))
+    (let ((csd (sock-accept lsd 5000)))
+      (let ((ch (read-exact csd 2 #u8())))
+        (read-exact csd (bytevector-u8-ref ch 1) #u8())
+        (sock-send-all csd (mk-connack))
+        (let ((sh (read-exact csd 2 #u8())))
+          (read-exact csd (bytevector-u8-ref sh 1) #u8())
+          (sock-send-all csd (mk-suback))
+          (let ((ph (read-exact csd 2 #u8())))
+            (let ((pb (read-exact csd (bytevector-u8-ref ph 1) #u8())))
+              (sock-send-all csd (bytes-append ph pb))
+              (read-exact csd 2 #u8())
+              (sock-close csd)
+              (sock-close lsd)
+              (display "PS-BRK-OK\n"))))))))
+(broker)
+EOF
+cat > "$out/ps-cli.scm" << EOF
+(import (scheme base) (animula pubsub) (animula json))
+(define (check ok msg)
+  (if ok #t (error msg)))
+(define (client)
+  (let ((got (vector ""))
+        (bus (bus-open-mqtt "127.0.0.1" $pport "an-ps")))
+    (check bus "bus-open-mqtt failed")
+    (check (bus-subscribe bus "lab/status"
+                          (lambda (t p) (vector-set! got 0 p)))
+           "bus-subscribe failed")
+    (check (bus-publish bus "lab/status" (json-stringify (list (cons "ok" #t))))
+           "bus-publish failed")
+    (let ((ev (bus-poll bus 3000)))
+      (check (and (pair? ev)
+                  (equal? (car ev) "lab/status")
+                  (json-ref (json-parse (vector-ref got 0)) "ok" #f))
+             "bus-poll mismatch"))
+    (bus-close bus)
+    (display "PS-CLI-OK\n")))
+(client)
+EOF
+if (cd "$top" && $laco -o "$out/ps-brk.lef" "$out/ps-brk.scm" && \
+    $laco -o "$out/ps-cli.lef" "$out/ps-cli.scm") \
+    > "$out/ps.compile" 2>&1; then
+  "$vm" "$out/ps-brk.lef" > "$out/ps-brk.out" 2>&1 &
+  bpid=$!
+  sleep 0.2
+  "$vm" "$out/ps-cli.lef" > "$out/ps-cli.out" 2>&1
+  pcrc=$?
+  wait "$bpid"
+  pbrc=$?
+  if [ "$pcrc" = 0 ] && [ "$pbrc" = 0 ] && \
+     [ "$(tail -n 1 "$out/ps-cli.out")" = "PS-CLI-OK" ] && \
+     [ "$(tail -n 1 "$out/ps-brk.out")" = "PS-BRK-OK" ]; then
+    echo "PASS (2 passed, 0 failed)"
+  else
+    echo "FAIL (cli rc=$pcrc brk rc=$pbrc, see $out/ps-*.out)"
+    fail=1
+  fi
+else
+  echo "COMPILE FAIL (see $out/ps.compile)"
+  fail=1
+fi
 exit $fail
