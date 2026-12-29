@@ -326,11 +326,11 @@
 
     (define (inline-in-expr expr self-sym)
       (let ((budget max-inlines))
-        (define (walk e active)
+        (define (walk e active cur-kont tail?)
           (match e
             (($ app/k _ f args)
-             (let* ((new-f (walk f active))
-                    (new-args (map (lambda (a) (walk a active)) args)))
+             (let* ((new-f (walk f active #f #f))
+                    (new-args (map (lambda (a) (walk a active #f #f)) args)))
                (app/k-func-set! e new-f)
                (app/k-args-set! e new-args)
                (let* ((sym (and (id? new-f) (id-name new-f)))
@@ -343,11 +343,17 @@
                             (> budget 0)
                             (pair? new-args)
                             (= (length new-args) (length (lambda/k-args lam)))
-                            ;; Top-level `main' (`____principio') is not wrapped
-                            ;; in `tail-return', so inlining a branching callee
-                            ;; whose arms allocate differing local counts causes
-                            ;; mismatched stack depths at `fjump-end'.
-                            (or self-sym (not (contains-branch? (lambda/k-body lam))))
+                            ;; Only inline a branching callee at a true tail-call
+                            ;; site of a user procedure (passing its own continuation
+                            ;; `cur-kont'), because LIR's `tail-return' only wraps
+                            ;; tail-position branches; non-tail branches whose arms
+                            ;; allocate differing local counts mismatch at `fjump-end'.
+                            (or (not (contains-branch? (lambda/k-body lam)))
+                                (and self-sym
+                                     cur-kont
+                                     tail?
+                                     (id? (car new-args))
+                                     (kont-eq? (car new-args) cur-kont)))
                             (cond
                              ;; Never expand mutual-recursion cycle on non-self fn
                              ((and active-cell (= self-calls 0)) #f)
@@ -376,29 +382,41 @@
                            e
                            (begin
                              (set! budget (- budget 1))
-                             (walk expanded next-active))))))))
-            (($ lambda/k _ _ body)
-             (lambda/k-body-set! e (walk body active))
+                             (walk expanded next-active cur-kont tail?))))))))
+            (($ lambda/k _ args body)
+             (if (user-function-lambda? e)
+                 (lambda/k-body-set! e (walk body active (car args) #t))
+                 (lambda/k-body-set! e (walk body active #f #f)))
              e)
             (($ seq/k _ es)
-             (seq/k-exprs-set! e (map (lambda (x) (walk x active)) es))
+             (let loop ((xs es) (acc '()))
+               (cond
+                ((null? xs)
+                 (seq/k-exprs-set! e (reverse acc)))
+                ((null? (cdr xs))
+                 (seq/k-exprs-set!
+                  e (reverse (cons (walk (car xs) active cur-kont tail?) acc))))
+                (else
+                 (loop (cdr xs)
+                       (cons (walk (car xs) active cur-kont #f) acc)))))
              e)
             (($ branch/k _ c b1 b2)
-             (branch/k-cnd-set! e (walk c active))
-             (branch/k-tbranch-set! e (walk b1 active))
-             (branch/k-fbranch-set! e (walk b2 active))
+             (branch/k-cnd-set! e (walk c active cur-kont #f))
+             (branch/k-tbranch-set! e (walk b1 active cur-kont tail?))
+             (branch/k-fbranch-set! e (walk b2 active cur-kont tail?))
              e)
             ((? bind-special-form/k?)
              (bind-special-form/k-value-set!
-              e (walk (bind-special-form/k-value e) active))
+              e (walk (bind-special-form/k-value e) active cur-kont #f))
              (bind-special-form/k-body-set!
-              e (walk (bind-special-form/k-body e) active))
+              e (walk (bind-special-form/k-body e) active cur-kont tail?))
              e)
             (($ assign/k _ _ rhs)
-             (assign/k-expr-set! e (walk rhs active))
+             (assign/k-expr-set! e (walk rhs active cur-kont #f))
              e)
             (($ collection/k _ _ _ _ vals)
-             (collection/k-value-set! e (map (lambda (x) (walk x active)) vals))
+             (collection/k-value-set!
+              e (map (lambda (x) (walk x active cur-kont #f)) vals))
              e)
             (else e)))
         ;; Inside a linear self-recursive function itself, allow at most 1
@@ -411,7 +429,7 @@
                   (list (cons self-sym 1)))
                  (else
                   (list (cons self-sym 0))))))
-          (walk expr init-active))))
+          (walk expr init-active #f #f))))
 
     ;; Inline inside top-level procedures (never into non-lambda global
     ;; initializers, which must stay valid for the global table / init hook)
