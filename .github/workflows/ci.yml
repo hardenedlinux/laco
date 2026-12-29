@@ -7,7 +7,7 @@ on:
     branches: [master]
 
 env:
-  ANIMULA_NG_REF: feat/vos-zephyr-alonzo
+  ANIMULA_NG_REF: master
 
 jobs:
   test:
@@ -22,13 +22,8 @@ jobs:
 
       - name: Build animula-ng (Linux VOS mas + obg)
         run: |
-          if git ls-remote --exit-code --heads https://github.com/hardenedlinux/animula-ng.git "$ANIMULA_NG_REF" >/dev/null 2>&1; then
-            ref="$ANIMULA_NG_REF"
-          else
-            ref="master"
-          fi
-          echo "Using animula-ng ref: $ref"
-          git clone --depth 1 --branch "$ref" https://github.com/hardenedlinux/animula-ng.git /tmp/animula-ng
+          echo "Using animula-ng ref: $ANIMULA_NG_REF"
+          git clone --depth 1 --branch "$ANIMULA_NG_REF" https://github.com/hardenedlinux/animula-ng.git /tmp/animula-ng
           cd /tmp/animula-ng
           git submodule update --init --depth 1 sonicboom-lite
           make -j"$(nproc)"
