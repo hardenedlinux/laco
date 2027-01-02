@@ -1,9 +1,18 @@
 ;; (animula pubsub) unified local + BLE-loopback + Actor routing tests.
 (import (scheme base)
         (animula actor)
-        (animula json)
+        (srfi 180)
         (animula pubsub)
         (chibi test))
+
+(define (jstr obj)
+  (let ((p (open-output-string)))
+    (json-write obj p)
+    (get-output-string p)))
+
+(define (jref s key default)
+  (let ((e (assq key (json-read (open-input-string s)))))
+    (if e (cdr e) default)))
 
 (define (run-tests)
   (test-begin "animula pubsub")
@@ -25,10 +34,10 @@
                         (vector-set! actor-got 0 (cdr msg))
                         #f))))))
       (test #t (bus-bind-actor! bus "room/temp" pid))
-      (test #t (bus-publish bus "room/temp" (json-stringify (list (cons "t" 23)))))
+      (test #t (bus-publish bus "room/temp" (jstr (list (cons (quote t) 23)))))
       (actor-yield!)
       (test "{\"t\":23}" (vector-ref got 0))
-      (test 23 (json-ref (json-parse (vector-ref actor-got 0)) "t" -1))
+      (test 23 (jref (vector-ref actor-got 0) (quote t) -1))
       (test #t (bus-close bus))
       (test (quote closed) (bus-state bus))
       ;; Use-after-close guards and idempotent close
@@ -55,7 +64,7 @@
     (test #t (bus-publish ble "node/led" "{\"on\":true}"))
     (let ((ev (bus-poll ble 50)))
       (test "node/led" (car ev))
-      (test #t (json-ref (json-parse (cdr ev)) "on" #f))
+      (test #t (jref (cdr ev) (quote on) #f))
       (test "{\"on\":true}" (vector-ref ble-got 0)))
     (test #t (bus-close ble))
     (test (quote closed) (bus-state ble))

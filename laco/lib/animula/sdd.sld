@@ -1,5 +1,5 @@
 ;;  -*-  indent-tabs-mode:nil; coding: utf-8 -*-
-;;  Copyright (C) 2026
+;;  Copyright (C) 2026-2027
 ;;      "Mu Lei" known as "NalaGinrut" <mulei@gnu.org>
 ;;  Laco is free software: you can redistribute it and/or modify
 ;;  it under the terms of the GNU General Public License published
@@ -33,9 +33,17 @@
    sdd-apply-policy!
    sdd-rollback!)
   (import (scheme base)
-          (animula json)
+          (srfi 180)
           (animula pubsub))
   (begin
+    (define (%json->string obj)
+      (let ((p (open-output-string)))
+        (json-write obj p)
+        (get-output-string p)))
+
+    (define (%assoc-key xs key default)
+      (let ((e (assoc key xs)))
+        (if e (cdr e) default)))
     (define %sdd-tag (quote an-sdd))
     (define %max-policy-ver 65535)
 
@@ -66,7 +74,7 @@
         (vector-set! dev 7 updated)
         (bus-publish (vector-ref dev 3)
                      (%topic dev "shadow/reported")
-                     (json-stringify updated))))
+                     (%json->string updated))))
 
     ;; Protect "policy_ver" from direct external mutation so shadow always
     ;; mirrors sdd-active-version.
@@ -76,23 +84,23 @@
           (%set-shadow! dev key val)))
 
     (define (sdd-shadow-ref dev key default)
-      (json-ref (vector-ref dev 7) key default))
+      (%assoc-key (vector-ref dev 7) key default))
 
     (define (sdd-publish-heartbeat! dev uptime-sec)
-      (let ((payload (json-stringify
-                      (list (cons "id" (vector-ref dev 1))
-                            (cons "fw" (vector-ref dev 2))
-                            (cons "policy_ver" (vector-ref dev 4))
-                            (cons "uptime" uptime-sec)))))
+      (let ((payload (%json->string
+                      (list (cons (quote id) (vector-ref dev 1))
+                            (cons (quote fw) (vector-ref dev 2))
+                            (cons (quote policy_ver) (vector-ref dev 4))
+                            (cons (quote uptime) uptime-sec)))))
         (bus-publish (vector-ref dev 3)
                      (%topic dev "heartbeat")
                      payload)))
 
     (define (%publish-ack dev status ver reason)
-      (let ((payload (json-stringify
-                      (list (cons "status" status)
-                            (cons "version" ver)
-                            (cons "reason" reason)))))
+      (let ((payload (%json->string
+                      (list (cons (quote status) status)
+                            (cons (quote version) ver)
+                            (cons (quote reason) reason)))))
         (bus-publish (vector-ref dev 3)
                      (%topic dev "ota/ack")
                      payload)))
