@@ -143,6 +143,12 @@
     280 ; magnitude
     281 ; angle
     287 ; %make-read-error
+    290 ; random-bytes
+    291 ; random-integer
+    292 ; nvs-get
+    293 ; nvs-set!
+    294 ; nvs-delete!
+    295 ; uptime-ms
     ))
 
 (define (prim-id->name pn)
