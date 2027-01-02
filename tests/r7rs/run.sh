@@ -527,7 +527,35 @@ if (cd "$top" && $laco -o "$out/dbg-no.lef" "$out/dbg-test.scm" && \
      grep -q '"mid"' "$out/dbg-yes.lef.dbg"; then
     "$vm" "$out/dbg-yes.lef" > "$out/dbg.out" 2>&1
     if grep -q '^backtrace: [0-9]' "$out/dbg.out"; then
-      echo "PASS (1 passed, 0 failed)"
+      bt_line=$(grep '^backtrace: ' "$out/dbg.out" | head -n 1 | sed 's/^backtrace: //')
+      cat > "$out/resolve.scm" << 'GEOF'
+(use-modules (ice-9 match) (srfi srfi-1))
+(define (resolve fns pc)
+  (let loop ((xs fns))
+    (if (null? xs)
+        #f
+        (match (car xs)
+          ((s e name _f _l)
+           (if (and (<= s pc) (< pc e)) name (loop (cdr xs))))
+          (_ (loop (cdr xs)))))))
+(define (main args)
+  (let* ((dbg (call-with-input-file (cadr args) read))
+         (fns (match dbg (('lef-dbg ('version 1) ('files _ ...) ('fns fs ...)) fs)))
+         (pcs (map string->number (cddr args)))
+         (names (map (lambda (pc) (resolve fns pc)) pcs)))
+    (unless (and (pair? names)
+                 (equal? (car names) "boom")
+                 (equal? (last names) "<main>"))
+      (error "unexpected symbolized backtrace" pcs names fns))))
+GEOF
+      if guile --no-auto-compile -e main -s "$out/resolve.scm" "$out/dbg-yes.lef.dbg" $bt_line; then
+        echo "PASS (1 passed, 0 failed)"
+      else
+        echo "FAIL (PC resolution mismatch, see $out/dbg.out and $out/dbg-yes.lef.dbg)"
+        cat "$out/dbg.out"
+        cat "$out/dbg-yes.lef.dbg"
+        fail=1
+      fi
     else
       echo "FAIL (missing backtrace line, see $out/dbg.out)"
       cat "$out/dbg.out"
