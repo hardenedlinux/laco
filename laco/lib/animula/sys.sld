@@ -23,13 +23,15 @@
    sleep-us
    sleep-ms
    board-id
-   reset!)
+   reset!
+   sched-me-to-os!)
   (import (scheme base)
           (only (laco core)
                 uptime-ms
                 usleep
                 get-board-id
-                vm-reset!))
+                vm-reset!
+                sched-me-to-os!))
   (begin
     (define (sleep-us us)
       (usleep us))

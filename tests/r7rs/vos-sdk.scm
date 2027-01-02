@@ -68,7 +68,9 @@
   (check "uart-write-string! proc" (procedure? uart-write-string!))
   (check "wdt-init! proc" (procedure? wdt-init!))
   (check "wdt-feed! proc" (procedure? wdt-feed!))
-  (check "reset! proc" (procedure? reset!)))
+  (check "reset! proc" (procedure? reset!))
+  (check "sched-me-to-os! proc" (procedure? sched-me-to-os!))
+  (sched-me-to-os!))
 
 (test-random)
 (test-nvs)

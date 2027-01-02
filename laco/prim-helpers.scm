@@ -150,4 +150,5 @@
     (292 nvs-get 1)
     (293 nvs-set! 2)
     (294 nvs-delete! 1)
-    (295 uptime-ms 0)))
+    (295 uptime-ms 0)
+    (296 sched-me-to-os! 0)))

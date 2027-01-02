@@ -149,6 +149,7 @@
     293 ; nvs-set!
     294 ; nvs-delete!
     295 ; uptime-ms
+    296 ; sched-me-to-os!
     ))
 
 (define (prim-id->name pn)
