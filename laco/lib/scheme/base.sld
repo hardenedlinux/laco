@@ -36,6 +36,7 @@
    inexact? exact-integer? exact zero? positive? negative? odd? even?
    max min abs quotient remainder modulo gcd lcm floor ceiling truncate round
    floor-quotient floor-remainder truncate-quotient truncate-remainder
+   floor/ truncate/
    numerator denominator square exact-integer-sqrt expt nan? infinite? finite?
    ;; pairs and lists
    cons car cdr set-car! set-cdr! caar cadr cdar cddr list make-list length
@@ -64,12 +65,23 @@
    (animula-kernel)
    (else
     (export inexact apply call-with-values let-values let*-values
-            define-values guard with-exception-handler newline)))
+            define-values guard with-exception-handler raise-continuable
+            rationalize newline
+            eof-object eof-object?
+            port? input-port? output-port? textual-port? binary-port?
+            input-port-open? output-port-open?
+            current-input-port current-output-port current-error-port
+            open-input-string open-output-string get-output-string
+            open-input-bytevector open-output-bytevector get-output-bytevector
+            close-port close-input-port close-output-port call-with-port
+            read-char peek-char write-char write-string
+            read-u8 peek-u8 write-u8 write-bytevector)))
 
   (import (rename (laco core)
                   (apply %apply) (map %map) (for-each %for-each)
                   (append %append) (make-vector %make-vector)
-                  (%string-append %string-append2)))
+                  (%string-append %string-append2)
+                  (read-char %legacy-read-char)))
 
   (laco-inline
    (+ fold + 0) (* fold * 1) (- minus - 0) (/ minus / 1)
@@ -350,10 +362,12 @@
                 (%apply f (%map1 car ls))
                 (lp (%map1 cdr ls))))))))
     (define (values . xs) (%values xs))
-    (define (dynamic-wind before thunk after)
-      ;; no continuations: only normal exit runs `after'
-      (before)
-      (let ((r (thunk))) (after) r))
+    (cond-expand
+     (animula-kernel
+      (define (dynamic-wind before thunk after)
+        (before)
+        (let ((r (thunk))) (after) r)))
+     (else))
     (define (make-parameter init . conv)
       (let ((value (if (pair? conv) ((car conv) init) init)))
         (lambda args
@@ -397,8 +411,6 @@
     ;; ------------------------------------------------------------------
     ;; exceptions
     (define (error message . irritants) (%error message irritants))
-    (define (read-error? x) #f)
-    (define (file-error? x) #f)
     (define-syntax guard
       (syntax-rules ()
         ((_ (var clause ...) body ...)
@@ -514,7 +526,58 @@
     (cond-expand
      (animula-kernel)
      (else
-      (define (newline . port) (display "\n"))))
+      (define (close-input-port p) (close-port p))
+      (define (close-output-port p) (close-port p))
+      (define (call-with-port port proc)
+        (if (not (port? port))
+            (error "call-with-port: not a port" port)
+            (let ((r (proc port)))
+              (close-port port)
+              r)))
+      (define (read-char . o)
+        (let ((p (if (pair? o) (car o) (current-input-port))))
+          (if (and (input-port? p) (input-port-open? p))
+              (%port-read-char p)
+              (eof-object))))
+      (define (peek-char . o)
+        (let ((p (if (pair? o) (car o) (current-input-port))))
+          (if (and (input-port? p) (input-port-open? p))
+              (%port-peek-char p)
+              (eof-object))))
+      (define (read-u8 . o)
+        (let ((p (if (pair? o) (car o) (current-input-port))))
+          (if (and (input-port? p) (input-port-open? p))
+              (%port-read-u8 p)
+              (eof-object))))
+      (define (peek-u8 . o)
+        (let ((p (if (pair? o) (car o) (current-input-port))))
+          (if (and (input-port? p) (input-port-open? p))
+              (%port-peek-u8 p)
+              (eof-object))))
+      (define (write-char c . o)
+        (let ((p (if (pair? o) (car o) (current-output-port))))
+          (if (and (output-port? p) (output-port-open? p))
+              (%port-write-char c p)
+              #f)))
+      (define (write-string s . o)
+        (let ((p (if (pair? o) (car o) (current-output-port))))
+          (if (and (output-port? p) (output-port-open? p))
+              (%port-write-string s p)
+              #f)))
+      (define (write-u8 b . o)
+        (let ((p (if (pair? o) (car o) (current-output-port))))
+          (if (and (output-port? p) (output-port-open? p))
+              (%port-write-u8 b p)
+              #f)))
+      (define (write-bytevector bv . o)
+        (let ((p (if (pair? o) (car o) (current-output-port))))
+          (if (and (output-port? p) (output-port-open? p))
+              (%port-write-bytevector bv p)
+              #f)))
+      (define (newline . port)
+        (if (pair? port)
+            (%port-write-char #\newline (car port))
+            (display "\n")))))
     (define (features)
       (cond-expand
        (animula-kernel '(r7rs laco animula ratios animula-kernel))

@@ -83,8 +83,6 @@
     44  ; i2c-write-list!
     45  ; with-exception-handler
     47  ; raise-continuable
-    52  ; read-error?
-    53  ; file-error?
     54  ; dynamic-wind
     70  ; i2c-read-bytevector!
     79  ; i2c-write-bytevector!
@@ -98,6 +96,34 @@
     200 ; call-with-values
     201 ; %guard
     203 ; inexact
+    236 ; eof-object
+    237 ; eof-object?
+    238 ; port?
+    239 ; input-port?
+    240 ; output-port?
+    241 ; textual-port?
+    242 ; binary-port?
+    243 ; input-port-open?
+    244 ; output-port-open?
+    245 ; current-input-port
+    246 ; current-output-port
+    247 ; current-error-port
+    248 ; open-input-string
+    249 ; open-output-string
+    250 ; get-output-string
+    251 ; open-input-bytevector
+    252 ; open-output-bytevector
+    253 ; get-output-bytevector
+    254 ; %open-file-port
+    255 ; close-port
+    256 ; %port-read-char
+    257 ; %port-peek-char
+    258 ; %port-write-char
+    259 ; %port-write-string
+    260 ; %port-read-u8
+    261 ; %port-peek-u8
+    262 ; %port-write-u8
+    263 ; %port-write-bytevector
     ))
 
 (define (prim-id->name pn)
