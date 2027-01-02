@@ -477,4 +477,29 @@ EOF
 else
   echo "SKIP (openssl or python3 missing)"
 fi
+
+# Certified board module auto-sentinel test (must reject linux-host).
+printf '%-20s ' "board-sentinel"
+cat > "$out/board-check.scm" << 'EOF'
+(import (scheme base)
+        (animula board animula_alonzo@1.0.0))
+(display led-blue)
+(newline)
+EOF
+if (cd "$top" && $laco -o "$out/board-check.lef" "$out/board-check.scm") \
+    > "$out/board-check.compile" 2>&1; then
+  "$vm" "$out/board-check.lef" > "$out/board-check.out" 2>&1
+  brc=$?
+  if [ "$brc" != 0 ] && grep -q "board mismatch: expected animula_alonzo@1.0.0" "$out/board-check.out"; then
+    echo "PASS (1 passed, 0 failed)"
+  else
+    echo "FAIL (rc=$brc, see $out/board-check.out)"
+    cat "$out/board-check.out"
+    fail=1
+  fi
+else
+  echo "COMPILE FAIL (see $out/board-check.compile)"
+  cat "$out/board-check.compile"
+  fail=1
+fi
 exit $fail

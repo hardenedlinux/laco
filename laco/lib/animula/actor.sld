@@ -16,6 +16,8 @@
    yield!
    watch-irq!
    unwatch-irq!
+   on-irq!
+   off-irq!
    irq-rising
    irq-falling
    irq-both
@@ -68,4 +70,27 @@
       (quotient ev 256))
 
     (define (irq-event-edge ev)
-      (modulo ev 256))))
+      (modulo ev 256))
+
+    ;; Register a two-half hardware IRQ handler:
+    ;;   Top-half (Zephyr ISR): pushes (pid, pin, edge) into bounded k_msgq
+    ;;     with zero VM entry and zero heap allocation.
+    ;;   Bottom-half (Scheme Actor): wakes immediately on hardware IRQ and
+    ;;     calls (handler pin edge). Return #t to stay armed, #f to detach.
+    (define (on-irq! pin flags handler)
+      (spawn
+       (lambda ()
+         (watch-irq! pin flags)
+         (let loop ()
+           (let ((ev (recv!)))
+             (cond
+              ((or (not ev) (eq? ev 'stop))
+               (unwatch-irq! pin))
+              ((handler (irq-event-pin ev) (irq-event-edge ev))
+               (loop))
+              (else
+               (unwatch-irq! pin))))))))
+
+    ;; Detach and stop a handler Actor created by on-irq!.
+    (define (off-irq! pid)
+      (send! pid 'stop))))
