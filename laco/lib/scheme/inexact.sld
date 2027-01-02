@@ -1,15 +1,22 @@
-;;  -*-  indent-tabs-mode:nil; coding: utf-8 -*-
-;;  Copyright (C) 2026
-;;      "Mu Lei" known as "NalaGinrut" <mulei@gnu.org>
-;;  Laco is free software: you can redistribute it and/or modify
-;;  it under the terms of the GNU General Public License published
-;;  by the Free Software Foundation, either version 3 of the License,
-;;  or (at your option) any later version.
+;; SPDX-License-Identifier: GPL-3.0-or-later
+;; (scheme inexact) -- floating-point / transcendental operations (full tier).
 
-;; (scheme inexact) -- floating-point / inexact operations (full tier only;
-;; disallowed in kernel tier where FPU use is forbidden).
 (define-library (scheme inexact)
   (laco-tier full)
   (laco-category float)
-  (export finite? infinite? nan? sqrt inexact)
-  (import (only (laco core) finite? infinite? nan? sqrt inexact)))
+  (export
+   finite? infinite? nan? sqrt inexact
+   sin cos tan asin acos atan exp log)
+  (import (scheme base)
+          (only (laco core)
+                finite? infinite? nan? sqrt inexact
+                sin cos tan asin acos %atan1 %atan2 exp %log1))
+  (begin
+    (define (atan y . o)
+      (if (pair? o)
+          (%atan2 y (car o))
+          (%atan1 y)))
+    (define (log z . o)
+      (if (pair? o)
+          (/ (%log1 z) (%log1 (car o)))
+          (%log1 z)))))

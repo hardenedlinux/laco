@@ -1,0 +1,106 @@
+;; SRFI Tier 1 test suite: SRFI-4, 8, 9, 13, 28, 69, 151.
+(import (scheme base)
+        (srfi 4)
+        (srfi 8)
+        (srfi 9)
+        (srfi 13)
+        (srfi 28)
+        (srfi 69)
+        (srfi 151)
+        (chibi test))
+
+(define (test-srfi69)
+  (let ((ht (make-hash-table)))
+    (hash-table-set! ht "a" 1)
+    (hash-table-set! ht "b" 2)
+    (hash-table-set! ht "c" 3)
+    (test #t (hash-table? ht))
+    (test 3 (hash-table-size ht))
+    (test 2 (hash-table-ref ht "b"))
+    (test 99 (hash-table-ref/default ht "missing" 99))
+    (hash-table-update!/default ht "a" (lambda (x) (+ x 10)) 0)
+    (test 11 (hash-table-ref ht "a"))
+    (hash-table-delete! ht "b")
+    (test #f (hash-table-exists? ht "b"))
+    (test 2 (hash-table-size ht))
+    (let ((cp (hash-table-copy ht)))
+      (hash-table-set! cp "d" 4)
+      (test 2 (hash-table-size ht))
+      (test 3 (hash-table-size cp)))))
+
+(define (run-tests)
+(test-begin "srfi-extra")
+
+;; SRFI-8 receive
+(test '(2 1)
+  (receive (q r) (floor/ 5 2)
+    (list q r)))
+
+;; SRFI-9 define-record-type
+(define-record-type <pt> (make-pt x y) pt? (x pt-x) (y pt-y))
+(let ((p (make-pt 3 4)))
+  (test #t (pt? p))
+  (test 3 (pt-x p))
+  (test 4 (pt-y p)))
+
+;; SRFI-28 format
+(test "hi 42 \"ok\"~\n"
+  (format "~a ~a ~s~~~%" "hi" 42 "ok"))
+(test "(1 2 3)" (format "~a" '(1 2 3)))
+
+;; SRFI-151 bitwise
+(test #x05 (bitwise-and #x55 #x0F))
+(test #x5F (bitwise-ior #x55 #x0F))
+(test #x5A (bitwise-xor #x55 #x0F))
+(test -1 (bitwise-not 0))
+(test 1024 (arithmetic-shift 1 10))
+(test -4 (arithmetic-shift -16 -2))
+(test 4 (bit-count #b101101))
+(test 6 (integer-length #b101101))
+(test #t (bit-set? 3 #b1010))
+(test #f (bit-set? 2 #b1010))
+(test #b1110 (copy-bit 2 #b1010 #t))
+(test #b101 (bit-field #b1101010 1 4))
+(test 1 (first-set-bit #b1010))
+(test -1 (first-set-bit 0))
+(test '(#f #t #f #t) (bits->list #b1010))
+(test #b1010 (list->bits '(#f #t #f #t)))
+
+;; SRFI-13 strings
+(test #t (string-null? ""))
+(test "abc" (string-take "abcdef" 3))
+(test "def" (string-drop "abcdef" 3))
+(test "  hi" (string-pad "hi" 4))
+(test "hi__" (string-pad-right "hi" 4 #\_))
+(test "hello" (string-trim-both "  hello\t\n"))
+(test #t (string-prefix? "he" "hello"))
+(test #t (string-suffix? "lo" "hello"))
+(test 2 (string-contains "hello" "llo"))
+(test "cba" (string-reverse "abc"))
+(test "a,b,c" (string-join '("a" "b" "c") ","))
+(test '("a" "b" "c") (string-split "a,b,c" #\,))
+(test '("foo" "bar") (string-tokenize "  foo   bar  "))
+(test "hll" (string-delete (lambda (c) (or (char=? c #\e) (char=? c #\o))) "hello"))
+(test 2 (string-count "hello" #\l))
+
+;; SRFI-69 hash tables
+(test-srfi69)
+
+;; SRFI-4 homogeneous numeric vectors
+(let ((u8 (u8vector 1 2 255))
+      (s8 (s8vector -128 0 127))
+      (u16 (u16vector 0 300 65535))
+      (s16 (s16vector -32768 -1 32767))
+      (s32 (s32vector -100000 0 100000)))
+  (test #t (u8vector? u8))
+  (test '(1 2 255) (u8vector->list u8))
+  (test '(-128 0 127) (s8vector->list s8))
+  (test '(0 300 65535) (u16vector->list u16))
+  (test '(-32768 -1 32767) (s16vector->list s16))
+  (test '(-100000 0 100000) (s32vector->list s32))
+  (u16vector-set! u16 1 12345)
+  (test 12345 (u16vector-ref u16 1)))
+
+(test-end))
+
+(run-tests)

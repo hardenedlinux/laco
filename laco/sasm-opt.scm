@@ -124,6 +124,25 @@
     261 ; %port-peek-u8
     262 ; %port-write-u8
     263 ; %port-write-bytevector
+    264 ; current-jiffy
+    265 ; jiffies-per-second
+    266 ; current-second
+    267 ; sin
+    268 ; cos
+    269 ; tan
+    270 ; asin
+    271 ; acos
+    272 ; %atan1
+    273 ; %atan2
+    274 ; exp
+    275 ; %log1
+    276 ; make-rectangular
+    277 ; make-polar
+    278 ; real-part
+    279 ; imag-part
+    280 ; magnitude
+    281 ; angle
+    287 ; %make-read-error
     ))
 
 (define (prim-id->name pn)

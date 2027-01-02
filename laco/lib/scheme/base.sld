@@ -38,6 +38,8 @@
    floor-quotient floor-remainder truncate-quotient truncate-remainder
    floor/ truncate/
    numerator denominator square exact-integer-sqrt expt nan? infinite? finite?
+   number->string string->number
+   symbol->string string->symbol
    ;; pairs and lists
    cons car cdr set-car! set-cdr! caar cadr cdar cddr list make-list length
    append reverse list-tail list-ref list-set! list-copy memq memv member
@@ -578,6 +580,112 @@
         (if (pair? port)
             (%port-write-char #\newline (car port))
             (display "\n")))))
+    (define (%digit->char d)
+      (integer->char (if (< d 10) (+ 48 d) (+ 87 d))))
+    (define (%char->digit c radix)
+      (let ((k (char->integer c)))
+        (cond
+         ((and (>= k 48) (<= k 57))
+          (let ((d (- k 48))) (if (< d radix) d #f)))
+         ((and (>= k 97) (<= k 102))
+          (let ((d (+ 10 (- k 97)))) (if (< d radix) d #f)))
+         ((and (>= k 65) (<= k 70))
+          (let ((d (+ 10 (- k 65)))) (if (< d radix) d #f)))
+         (else #f))))
+    (define (%int->str n radix)
+      (if (= n 0)
+          "0"
+          (let ((neg? (< n 0)))
+            (let loop ((v (if neg? (- n) n)) (acc '()))
+              (if (= v 0)
+                  (list->string (if neg? (cons #\- acc) acc))
+                  (loop (quotient v radix)
+                        (cons (%digit->char (remainder v radix)) acc)))))))
+    (define (%real->str z)
+      (cond
+       ((nan? z) "+nan.0")
+       ((infinite? z) (if (> z 0) "+inf.0" "-inf.0"))
+       (else
+        (let ((neg? (< z 0)))
+          (let ((az (if neg? (- z) z)))
+            (let ((ip (exact (truncate az))))
+              (let ((frac (exact (round (* (- az ip) 1000000)))))
+                (let ((fs (%int->str frac 10)))
+                  (let ((pad (- 6 (string-length fs))))
+                    (let ((zpad (make-string (if (> pad 0) pad 0) #\0)))
+                      (string-append (if neg? "-" "")
+                                     (%int->str ip 10)
+                                     "."
+                                     zpad
+                                     fs)))))))))))
+    (define (number->string z . o)
+      (let ((radix (if (pair? o) (car o) 10)))
+        (cond
+         ((exact-integer? z) (%int->str z radix))
+         ((and (exact? z) (rational? z))
+          (string-append (%int->str (numerator z) radix)
+                         "/"
+                         (%int->str (denominator z) radix)))
+         ((real? z) (%real->str z))
+         (else (error "number->string: unsupported number" z)))))
+    (define (%parse-uint s i end radix)
+      (if (>= i end)
+          #f
+          (let loop ((k i) (acc 0))
+            (if (>= k end)
+                acc
+                (let ((d (%char->digit (string-ref s k) radix)))
+                  (if d
+                      (loop (+ k 1) (+ (* acc radix) d))
+                      #f))))))
+    (define (%str-find-char s i end ch)
+      (let loop ((k i))
+        (cond
+         ((>= k end) #f)
+         ((char=? (string-ref s k) ch) k)
+         (else (loop (+ k 1))))))
+    (define (%parse-int-or-rat s i end radix)
+      (let ((neg? (and (< i end) (char=? (string-ref s i) #\-)))
+            (pos? (and (< i end) (char=? (string-ref s i) #\+))))
+        (let ((start (if (or neg? pos?) (+ i 1) i)))
+          (if (>= start end)
+              #f
+              (let ((slash (%str-find-char s start end #\/))
+                    (dot (and (= radix 10) (%str-find-char s start end #\.))))
+                (cond
+                 (slash
+                  (let ((num (%parse-uint s start slash radix))
+                        (den (%parse-uint s (+ slash 1) end radix)))
+                    (if (and num den (not (= den 0)))
+                        (let ((r (/ num den))) (if neg? (- r) r))
+                        #f)))
+                 (dot
+                  (let ((ip (if (= dot start) 0 (%parse-uint s start dot 10)))
+                        (flen (- end (+ dot 1)))
+                        (fp (if (= (+ dot 1) end)
+                                0
+                                (%parse-uint s (+ dot 1) end 10))))
+                    (if (and ip fp (not (and (= dot start) (= (+ dot 1) end))))
+                        (let ((val (inexact (+ ip (/ fp (expt 10 flen))))))
+                          (if neg? (- val) val))
+                        #f)))
+                 (else
+                  (let ((v (%parse-uint s start end radix)))
+                    (if v (if neg? (- v) v) #f)))))))))
+    (define (string->number s . o)
+      (let ((end (string-length s))
+            (base-radix (if (pair? o) (car o) 10)))
+        (cond
+         ((= end 0) #f)
+         ((and (>= end 2) (char=? (string-ref s 0) #\#))
+          (let ((p (char->integer (string-ref s 1))))
+            (cond
+             ((or (= p 98) (= p 66)) (%parse-int-or-rat s 2 end 2))
+             ((or (= p 111) (= p 79)) (%parse-int-or-rat s 2 end 8))
+             ((or (= p 100) (= p 68)) (%parse-int-or-rat s 2 end 10))
+             ((or (= p 120) (= p 88)) (%parse-int-or-rat s 2 end 16))
+             (else #f))))
+         (else (%parse-int-or-rat s 0 end base-radix)))))
     (define (features)
       (cond-expand
        (animula-kernel '(r7rs laco animula ratios animula-kernel))
