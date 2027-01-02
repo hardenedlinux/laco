@@ -32,8 +32,9 @@
    gpio-flag-init-high
    ;; High-level helpers + raw primitives.
    gpio-configure!
-   gpio-out!
-   gpio-in!
+   gpio-mode-set!
+   gpio-mode-out!
+   gpio-mode-in!
    gpio-high!
    gpio-low!
    gpio-high?
@@ -60,10 +61,25 @@
     (define (gpio-configure! pin flags)
       (device-configure! (+ (* pin 256) flags)))
 
-    (define (gpio-out! pin)
+    (define (gpio-mode-set! mode pin)
+      (cond
+       ((eq? mode 'out)
+        (gpio-configure! pin gpio-flag-output))
+       ((eq? mode 'out-high)
+        (gpio-configure! pin (+ gpio-flag-output gpio-flag-init-high)))
+       ((eq? mode 'in)
+        (gpio-configure! pin gpio-flag-input))
+       ((eq? mode 'in-pull-up)
+        (gpio-configure! pin gpio-flag-pull-up))
+       ((eq? mode 'in-pull-down)
+        (gpio-configure! pin gpio-flag-pull-down))
+       (else
+        (error "invalid gpio mode" mode))))
+
+    (define (gpio-mode-out! pin)
       (gpio-configure! pin gpio-flag-output))
 
-    (define (gpio-in! pin pull-up?)
+    (define (gpio-mode-in! pin pull-up?)
       (gpio-configure! pin (if pull-up? gpio-flag-pull-up gpio-flag-input)))
 
     (define (gpio-high! pin)
