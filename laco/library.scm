@@ -230,7 +230,8 @@
     ((srfi 27)            (full)        float)
     ((srfi 28)            (full)        io)
     ((srfi 48)            (full)        io)
-    ((srfi 144)           (full)        float)))
+    ((srfi 144)           (full)        float)
+    ((srfi 180)           (full)        data)))
 
 (define (valid-tier? t)
   (and (memq t '(full kernel)) #t))
