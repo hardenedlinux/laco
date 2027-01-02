@@ -8,16 +8,6 @@
 (define-library (animula gpio)
   (laco-tier full)
   (export
-   ;; Alonzo board pin indices (white LED PA15 is intentionally excluded).
-   led-red
-   led-green
-   led-blue
-   btn-user
-   pin-pb8
-   pin-pb9
-   pin-pb5
-   pin-pb6
-   pin-pb7
    ;; Configuration bitmask flags for gpio-configure! / device-configure!.
    gpio-flag-input
    gpio-flag-output
@@ -45,16 +35,6 @@
                 gpio-get
                 usleep))
   (begin
-    (define led-red 0)
-    (define led-green 1)
-    (define led-blue 2)
-    (define btn-user 3)
-    (define pin-pb8 4)
-    (define pin-pb9 5)
-    (define pin-pb5 6)
-    (define pin-pb6 7)
-    (define pin-pb7 8)
-
     (define gpio-flag-input 0)
     (define gpio-flag-output 1)
     (define gpio-flag-pull-up 2)
