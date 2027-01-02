@@ -32,6 +32,8 @@
 
   (test #f (json-parse "{bad"))
   (test #f (json-parse "123 trailing"))
+  ;; Bounded nesting depth (max 16): rejects malicious deep payloads without stack overflow.
+  (test #f (json-parse "[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]"))
 
   (test-end))
 

@@ -1,5 +1,5 @@
 ;;  -*-  indent-tabs-mode:nil; coding: utf-8 -*-
-;;  Copyright (C) 2026
+;;  Copyright (C) 2026-2027
 ;;      "Mu Lei" known as "NalaGinrut" <mulei@gnu.org>
 ;;  Laco is free software: you can redistribute it and/or modify
 ;;  it under the terms of the GNU General Public License published
@@ -156,87 +156,119 @@
                 (if res (cons (- 0 (car res)) (cdr res)) #f))
               (%parse-digits s pos n 0 #f))))
 
-    (define (%parse-array-loop s pos n acc pval)
-      (let ((p (%skip-ws s pos n)))
-        (if (>= p n)
-            #f
-            (if (= (char->integer (string-ref s p)) 93)
-                (cons (list->vector (reverse acc)) (+ p 1))
-                (let ((item (pval s p n)))
-                  (if (not item)
+    (define %json-max-depth 16)
+
+    ;; Iterative explicit-stack JSON parser (O(1) VM call stack, bounded depth).
+    ;; Stack frames:
+    ;;   (arr . rev-items)
+    ;;   (obj key . rev-entries)
+    ;; Returns (cons #t value) on success or #f on parse/depth error.
+    (define (%json-parse-iter s n)
+      (let step ((state (quote val)) (pos 0) (stack (quote ())) (depth 0) (val #f))
+        (cond
+         ((eq? state (quote val))
+          (let ((p (%skip-ws s pos n)))
+            (if (>= p n)
+                #f
+                (let ((code (char->integer (string-ref s p))))
+                  (cond
+                   ((= code 34)
+                    (let ((res (%parse-str-chars s (+ p 1) n (quote ()))))
+                      (if res
+                          (step (quote after) (cdr res) stack depth (car res))
+                          #f)))
+                   ((= code 91)
+                    (if (>= depth %json-max-depth)
+                        #f
+                        (let ((p1 (%skip-ws s (+ p 1) n)))
+                          (if (>= p1 n)
+                              #f
+                              (if (= (char->integer (string-ref s p1)) 93)
+                                  (step (quote after) (+ p1 1) stack depth (vector))
+                                  (step (quote val) p1
+                                        (cons (cons (quote arr) (quote ())) stack)
+                                        (+ depth 1) #f))))))
+                   ((= code 123)
+                    (if (>= depth %json-max-depth)
+                        #f
+                        (let ((p1 (%skip-ws s (+ p 1) n)))
+                          (if (>= p1 n)
+                              #f
+                              (if (= (char->integer (string-ref s p1)) 125)
+                                  (step (quote after) (+ p1 1) stack depth (quote ()))
+                                  (step (quote key) p1
+                                        (cons (cons (quote obj) (cons #f (quote ()))) stack)
+                                        (+ depth 1) #f))))))
+                   ((= code 116)
+                    (let ((end (%match-lit s p n "true")))
+                      (if end (step (quote after) end stack depth #t) #f)))
+                   ((= code 102)
+                    (let ((end (%match-lit s p n "false")))
+                      (if end (step (quote after) end stack depth #f) #f)))
+                   ((= code 110)
+                    (let ((end (%match-lit s p n "null")))
+                      (if end (step (quote after) end stack depth (quote null)) #f)))
+                   ((or (= code 45) (and (>= code 48) (<= code 57)))
+                    (let ((res (%parse-int s p n)))
+                      (if res
+                          (step (quote after) (cdr res) stack depth (car res))
+                          #f)))
+                   (else #f))))))
+         ((eq? state (quote key))
+          (let ((p (%skip-ws s pos n)))
+            (if (or (>= p n) (not (= (char->integer (string-ref s p)) 34)))
+                #f
+                (let ((kres (%parse-str-chars s (+ p 1) n (quote ()))))
+                  (if (not kres)
                       #f
-                      (let ((p2 (%skip-ws s (cdr item) n)))
-                        (if (>= p2 n)
+                      (let ((pcol (%skip-ws s (cdr kres) n)))
+                        (if (or (>= pcol n)
+                                (not (= (char->integer (string-ref s pcol)) 58)))
                             #f
-                            (let ((c2 (char->integer (string-ref s p2))))
-                              (cond
-                               ((= c2 44)
-                                (%parse-array-loop s (+ p2 1) n (cons (car item) acc) pval))
-                               ((= c2 93)
-                                (cons (list->vector (reverse (cons (car item) acc))) (+ p2 1)))
-                               (else #f)))))))))))
-
-    (define (%parse-obj-loop s pos n acc pval)
-      (let ((p (%skip-ws s pos n)))
-        (if (>= p n)
-            #f
-            (if (= (char->integer (string-ref s p)) 125)
-                (cons (reverse acc) (+ p 1))
-                (if (not (= (char->integer (string-ref s p)) 34))
+                            (let ((top (car stack))
+                                  (rest (cdr stack)))
+                              (step (quote val) (+ pcol 1)
+                                    (cons (cons (quote obj) (cons (car kres) (cddr top)))
+                                          rest)
+                                    depth #f)))))))))
+         (else
+          (if (null? stack)
+              (if (= (%skip-ws s pos n) n)
+                  (cons #t val)
+                  #f)
+              (let ((p (%skip-ws s pos n))
+                    (top (car stack))
+                    (rest (cdr stack)))
+                (if (>= p n)
                     #f
-                    (let ((kres (%parse-str-chars s (+ p 1) n (quote ()))))
-                      (if (not kres)
-                          #f
-                          (let ((pcol (%skip-ws s (cdr kres) n)))
-                            (if (or (>= pcol n) (not (= (char->integer (string-ref s pcol)) 58)))
-                                #f
-                                (let ((vres (pval s (+ pcol 1) n)))
-                                  (if (not vres)
-                                      #f
-                                      (let ((p2 (%skip-ws s (cdr vres) n)))
-                                        (if (>= p2 n)
-                                            #f
-                                            (let ((c2 (char->integer (string-ref s p2)))
-                                                  (entry (cons (car kres) (car vres))))
-                                              (cond
-                                               ((= c2 44)
-                                                (%parse-obj-loop s (+ p2 1) n (cons entry acc) pval))
-                                               ((= c2 125)
-                                                (cons (reverse (cons entry acc)) (+ p2 1)))
-                                               (else #f))))))))))))))))
-
-    (define (%parse-val s pos n)
-      (let ((p (%skip-ws s pos n)))
-        (if (>= p n)
-            #f
-            (let ((code (char->integer (string-ref s p))))
-              (cond
-               ((= code 34) (%parse-str-chars s (+ p 1) n (quote ())))
-               ((= code 91) (%parse-array-loop s (+ p 1) n (quote ()) %parse-val))
-               ((= code 123) (%parse-obj-loop s (+ p 1) n (quote ()) %parse-val))
-               ((= code 116)
-                (let ((end (%match-lit s p n "true")))
-                  (if end (cons #t end) #f)))
-               ((= code 102)
-                (let ((end (%match-lit s p n "false")))
-                  (if end (cons #f end) #f)))
-               ((= code 110)
-                (let ((end (%match-lit s p n "null")))
-                  (if end (cons (quote null) end) #f)))
-               ((or (= code 45) (and (>= code 48) (<= code 57)))
-                (%parse-int s p n))
-               (else #f))))))
+                    (let ((c2 (char->integer (string-ref s p))))
+                      (if (eq? (car top) (quote arr))
+                          (let ((acc1 (cons val (cdr top))))
+                            (cond
+                             ((= c2 44)
+                              (step (quote val) (+ p 1)
+                                    (cons (cons (quote arr) acc1) rest)
+                                    depth #f))
+                             ((= c2 93)
+                              (step (quote after) (+ p 1) rest (- depth 1)
+                                    (list->vector (reverse acc1))))
+                             (else #f)))
+                          (let ((acc1 (cons (cons (cadr top) val) (cddr top))))
+                            (cond
+                             ((= c2 44)
+                              (step (quote key) (+ p 1)
+                                    (cons (cons (quote obj) (cons #f acc1)) rest)
+                                    depth #f))
+                             ((= c2 125)
+                              (step (quote after) (+ p 1) rest (- depth 1)
+                                    (reverse acc1)))
+                             (else #f))))))))))))
 
     (define (json-parse s)
       (if (not (string? s))
           #f
-          (let ((n (string-length s)))
-            (let ((res (%parse-val s 0 n)))
-              (if (not res)
-                  #f
-                  (if (= (%skip-ws s (cdr res) n) n)
-                      (car res)
-                      #f))))))
+          (let ((res (%json-parse-iter s (string-length s))))
+            (if res (cdr res) #f))))
 
     (define (%assoc-str xs key default)
       (if (null? xs)
