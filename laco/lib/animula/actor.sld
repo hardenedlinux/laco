@@ -92,13 +92,13 @@
       (spawn
        (lambda ()
          (irq-watch! pin flags)
-         (let loop ()
+         (let loop ((_ 0))
            (let ((ev (recv!)))
              (cond
               ((or (not ev) (eq? ev 'stop))
                (irq-unwatch! pin))
               ((handler (irq-event-pin ev) (irq-event-edge ev))
-               (loop))
+               (loop 0))
               (else
                (irq-unwatch! pin))))))))
 
