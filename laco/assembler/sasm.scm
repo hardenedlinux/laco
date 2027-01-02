@@ -1,5 +1,5 @@
 ;;  -*-  indent-tabs-mode:nil; coding: utf-8 -*-
-;;  Copyright (C) 2020-2021
+;;  Copyright (C) 2020-2027
 ;;      "Mu Lei" known as "NalaGinrut" <mulei@gnu.org>
 ;;  Laco is free software: you can redistribute it and/or modify
 ;;  it under the terms of the GNU General Public License published
@@ -22,17 +22,21 @@
   #:use-module (laco assembler encode)
   #:use-module ((laco env) #:select (lambda-rest-ref))
   #:use-module ((laco lef-meta) #:select (rest-entry!))
+  #:use-module ((laco debug-info) #:select (record-label-end!))
   #:use-module (laco utils)
   #:export (main-entry
             call-proc
             fjump
-            jump))
+            jump
+            label-ref-pc))
 
 (define *label-table* (make-hash-table))
 (define (label-register! name)
   ;;(format #t "label ~a: ~a~%" name (label-counter 0))
   (hash-set! *label-table* name (label-counter 0)))
 (define-syntax-rule (label-ref name)
+  (hash-ref *label-table* name))
+(define (label-ref-pc name)
   (hash-ref *label-table* name))
 
 (define (vm-stack-pop)
@@ -57,6 +61,7 @@
   #vu8())
 
 (define-public (label-end name)
+  (record-label-end! name (label-counter 0))
   (when (not (is-pure-label? name))
     ;;(is-normal-call? name)
     (label-out!))

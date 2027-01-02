@@ -18,6 +18,7 @@
   #:use-module (laco utils)
   #:use-module (laco module)
   #:use-module (laco lef-meta)
+  #:use-module (laco debug-info)
   #:use-module (laco library)
   #:use-module (laco assignment)
   #:use-module (laco env)
@@ -49,6 +50,7 @@
     (version (single-char #\v) (value #f))
     (tier (value #t))
     (library-path (single-char #\L) (value #t))
+    (debug (single-char #\g) (value #f))
     (verbose (value #f))))
 
 (define hidden-option-spec
@@ -114,6 +116,7 @@ Options:
   -L, [--library-path=dir]       # Look for R7RS libraries in dir as well
                                    (may be given several times; see also
                                    LACO_LIBRARY_PATH)
+  -g, [--debug]                  # Emit external <out>.lef.dbg debug info
   -v, [--version]                # Show current version
 
   --help                         # Show this screen
@@ -291,7 +294,10 @@ Options:
   (when (file-exists? outfile)
     (delete-file outfile))
   (reset-lef-meta!)
+  (reset-debug-info!)
   (let ((mod (let ((exprs (read-exprs filename)))
+               (when (debug-info?)
+                 (collect-expr-locs! exprs filename))
                (if (uses-libraries? exprs)
                    (make-library-mod filename
                                      (assignment-convert
@@ -343,6 +349,7 @@ Options:
       (parameterize ((output-file (->opt 'output))
                      (output-type (->opt 'output-type))
                      (need-verbose? (->opt 'verbose))
+                     (debug-info? (->opt 'debug))
                      (library-path (filter-map (lambda (o)
                                                  (and (eq? (car o) 'library-path)
                                                       (cdr o)))

@@ -1,5 +1,5 @@
 ;;  -*-  indent-tabs-mode:nil; coding: utf-8 -*-
-;;  Copyright (C) 2020-2023
+;;  Copyright (C) 2020-2027
 ;;      "Mu Lei" known as "NalaGinrut" <mulei@gnu.org>
 ;;  Laco is free software: you can redistribute it and/or modify
 ;;  it under the terms of the GNU General Public License published
@@ -21,6 +21,7 @@
   #:use-module (srfi srfi-1)
   #:use-module (laco records)
   #:use-module (laco lef-meta)
+  #:use-module ((laco debug-info) #:select (debug-info? write-debug-info!))
   #:use-module (laco version)
   #:use-module ((rnrs) #:select (make-bytevector
                                  bytevector?
@@ -97,18 +98,19 @@
           (#(e) (program->bytecode e))
           (else (throw 'laco-error fix-location "Invalid pattern `~a'!" x))))
       pl)))
-  (apply
-   gen-lef
-   out
-   (match sasm
-     (('lef ('memory m-expr ...)
-            ('global g-expr ...)
-            ('program p-expr ...)
-            ('clean c-expr ...))
-      ;; NOTE: The order matters
-      (let* ((p (fix-location (program->bytecode p-expr)))
-             (g (global->bytecode g-expr))
-             (m (memory->bytecode m-expr))
-             (c (clean->bytecode c-expr)))
-        (list m g p c)))
-     (else (throw 'laco-error assembler "Invalid assembler code!" sasm)))))
+  (let ((sections
+         (match sasm
+           (('lef ('memory m-expr ...)
+                  ('global g-expr ...)
+                  ('program p-expr ...)
+                  ('clean c-expr ...))
+            ;; NOTE: The order matters
+            (let* ((p (fix-location (program->bytecode p-expr)))
+                   (g (global->bytecode g-expr))
+                   (m (memory->bytecode m-expr))
+                   (c (clean->bytecode c-expr)))
+              (list m g p c)))
+           (else (throw 'laco-error assembler "Invalid assembler code!" sasm)))))
+    (apply gen-lef out sections)
+    (when (and (debug-info?) (port-filename out))
+      (write-debug-info! (port-filename out) label-ref-pc))))

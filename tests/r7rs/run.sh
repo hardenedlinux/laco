@@ -502,4 +502,44 @@ else
   cat "$out/board-check.compile"
   fail=1
 fi
+
+# External debug info (-g) test: .lef must be byte-identical with/without -g,
+# and runtime backtrace PCs must resolve inside <out>.lef.dbg.
+printf '%-20s ' "debug-info"
+cat > "$out/dbg-test.scm" << 'EOF'
+(import (scheme base))
+(define (boom x)
+  (if (= x 0)
+      (+ x "bad")
+      (boom (- x 1))))
+(define (mid x)
+  (if (< x 0)
+      (mid (+ x 1))
+      (boom x)))
+(mid 3)
+EOF
+if (cd "$top" && $laco -o "$out/dbg-no.lef" "$out/dbg-test.scm" && \
+    $laco -g -o "$out/dbg-yes.lef" "$out/dbg-test.scm") \
+    > "$out/dbg.compile" 2>&1; then
+  if cmp -s "$out/dbg-no.lef" "$out/dbg-yes.lef" && \
+     [ -f "$out/dbg-yes.lef.dbg" ] && \
+     grep -q '"boom"' "$out/dbg-yes.lef.dbg" && \
+     grep -q '"mid"' "$out/dbg-yes.lef.dbg"; then
+    "$vm" "$out/dbg-yes.lef" > "$out/dbg.out" 2>&1
+    if grep -q '^backtrace: [0-9]' "$out/dbg.out"; then
+      echo "PASS (1 passed, 0 failed)"
+    else
+      echo "FAIL (missing backtrace line, see $out/dbg.out)"
+      cat "$out/dbg.out"
+      fail=1
+    fi
+  else
+    echo "FAIL (.lef mismatch or .dbg incomplete, see $out/dbg-yes.lef.dbg)"
+    fail=1
+  fi
+else
+  echo "COMPILE FAIL (see $out/dbg.compile)"
+  cat "$out/dbg.compile"
+  fail=1
+fi
 exit $fail

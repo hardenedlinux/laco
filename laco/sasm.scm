@@ -1,5 +1,5 @@
 ;;  -*-  indent-tabs-mode:nil; coding: utf-8 -*-
-;;  Copyright (C) 2020-2021
+;;  Copyright (C) 2020-2027
 ;;      "Mu Lei" known as "NalaGinrut" <mulei@gnu.org>
 ;;  Laco is free software: you can redistribute it and/or modify
 ;;  it under the terms of the GNU General Public License published
@@ -18,6 +18,7 @@
   #:use-module (laco utils)
   #:use-module (laco types)
   #:use-module (laco primitives)
+  #:use-module ((laco debug-info) #:select (record-proc-label!))
   #:use-module (srfi srfi-1)
   #:use-module (ice-9 match)
   #:use-module (ice-9 format)
@@ -168,6 +169,7 @@
 
 ;; NOTE: we may use arity in the future
 (define-public (emit-proc-object proc arity opt-index entry)
+  (record-proc-label! (drop-hash entry) (drop-hash proc))
   (sasm-emit `((push-proc-object ,(drop-hash entry) ,arity ,opt-index)
                . ,(format #f "Push Proc `~a' in `~a'"
                           (drop-hash proc) (drop-hash entry)))))
