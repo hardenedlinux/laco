@@ -177,4 +177,29 @@
 
 (test 1 (run-ll-cb-test))
 
+;; ------------------------------------------------------------------
+;; 5. Tail-call closure TCO, cxr->list-ref folding, const eq?/not
+;; ------------------------------------------------------------------
+(define (tc-make-adder k) (lambda (x) (+ x k)))
+(define (tc-clo-run n acc)
+  (if (= n 0) acc (tc-clo-run (- n 1) ((tc-make-adder 1) acc))))
+(test 2000 (tc-clo-run 2000 0))
+
+(define (cxr-chain-test xs)
+  (+ (car (cdr xs))
+     (car (cdr (cdr xs)))
+     (car (cdr (cdr (cdr xs))))))
+(test 90 (cxr-chain-test '(10 20 30 40 50)))
+
+(define (const-sym-dispatch mode)
+  (cond
+   ((eq? mode 'in) 1)
+   ((eq? mode 'out) 2)
+   ((eq? mode 'pull-up) 3)
+   (else 0)))
+(test 2 (const-sym-dispatch 'out))
+(test 3 (const-sym-dispatch 'pull-up))
+(test #t (not (eq? 'a 'b)))
+(test #f (not (eq? 'a 'a)))
+
 (test-end)

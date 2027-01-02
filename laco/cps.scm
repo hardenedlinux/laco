@@ -1,5 +1,5 @@
 ;;  -*-  indent-tabs-mode:nil; coding: utf-8 -*-
-;;  Copyright (C) 2020-2026
+;;  Copyright (C) 2020-2027
 ;;      "Mu Lei" known as "NalaGinrut" <mulei@gnu.org>
 ;;  Laco is free software: you can redistribute it and/or modify
 ;;  it under the terms of the GNU General Public License published
@@ -754,7 +754,9 @@
                              #:kont cont
                              #:attr '((binding-body . #t)))))
                 e el)))
-       (comp-cps (or is-prim? func) (new-lambda/k (list fn) k #:kont fn))))
+       (comp-cps (or is-prim? func)
+                 (new-lambda/k (list fn) k
+                               #:kont cont #:attr '((binding . #t))))))
     (($ toplevel-ref _ sym)
      ;; A macro-expansion marker used to force toplevel/global resolution.
      ;; It must never be captured by local bindings or alpha-renamed as a

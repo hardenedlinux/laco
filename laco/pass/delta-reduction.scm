@@ -1,5 +1,5 @@
 ;;  -*-  indent-tabs-mode:nil; coding: utf-8 -*-
-;;  Copyright (C) 2020-2021
+;;  Copyright (C) 2020-2027
 ;;      "Mu Lei" known as "NalaGinrut" <mulei@gnu.org>
 ;;  Laco is free software: you can redistribute it and/or modify
 ;;  it under the terms of the GNU General Public License published
@@ -63,7 +63,7 @@
 
 (define *preds*
   '(number? symbol? keyword? procedure? primitive?
-            boolean? char? integer? rational? real? complex?))
+            boolean? char? integer? rational? real? complex? string?))
 
 ;; Compile-time evaluation of type predicates on constants, with the same
 ;; meaning as at run time.  procedure? and primitive? are never folded.
@@ -71,7 +71,13 @@
   `((number? . ,number?) (symbol? . ,symbol?) (keyword? . ,keyword?)
     (boolean? . ,boolean?) (char? . ,char?) (integer? . ,integer?)
     (rational? . ,(lambda (x) (and (real? x) (rational? x))))
-    (real? . ,real?) (complex? . ,complex?)))
+    (real? . ,real?) (complex? . ,complex?) (string? . ,string?)))
+
+(define (eq-foldable-const? expr)
+  (and (constant/k? expr)
+       (memq (constant-type (constant/k-value expr))
+             '(boolean symbol char integer))
+       #t))
 
 (define *collection-preds*
   '(null? list? vector? pair?))
@@ -133,6 +139,19 @@
                 (and (cmp (constant-val (constant/k-value (car al)))
                           (constant-val (constant/k-value (cadr al))))
                      #t)))))
+        ((and (eq? (primitive-name p) 'not) (= 1 (length al))
+              (constant/k? (car al)))
+         (new-constant/k
+          (gen-constant
+           (not (constant-val (constant/k-value (car al)))))))
+        ((and (memq (primitive-name p) '(eq? eqv?))
+              (= 2 (length al))
+              (eq-foldable-const? (car al))
+              (eq-foldable-const? (cadr al)))
+         (let ((v1 (constant-val (constant/k-value (car al))))
+               (v2 (constant-val (constant/k-value (cadr al))))
+               (fn (if (eq? (primitive-name p) 'eq?) eq? eqv?)))
+           (new-constant/k (gen-constant (and (fn v1 v2) #t)))))
         ((and (is-prim:pred? p) (= 1 (length al)) (constant/k? (car al))
               (assq-ref *pred-impl* (primitive-name p)))
          => (lambda (pred)

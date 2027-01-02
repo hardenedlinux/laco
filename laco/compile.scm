@@ -1,5 +1,5 @@
 ;;  -*-  indent-tabs-mode:nil; coding: utf-8 -*-
-;;  Copyright (C) 2020-2026
+;;  Copyright (C) 2020-2027
 ;;      "Mu Lei" known as "NalaGinrut" <mulei@gnu.org>
 ;;  Laco is free software: you can redistribute it and/or modify
 ;;  it under the terms of the GNU General Public License published
@@ -140,6 +140,7 @@ Options:
      eta-cont
      eta-function
      delta-reduction
+     prim-simplify
      fold-branch
      useless-constant))
   ;; Phase B: single-shot lowering (TCO, escape, closure conversion, lifting).
