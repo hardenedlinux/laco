@@ -1,5 +1,5 @@
 ;;  -*-  indent-tabs-mode:nil; coding: utf-8 -*-
-;;  Copyright (C) 2020-2022
+;;  Copyright (C) 2020-2027
 ;;      "Mu Lei" known as "NalaGinrut" <mulei@gnu.org>
 ;;  Laco is free software: you can redistribute it and/or modify
 ;;  it under the terms of the GNU General Public License published
@@ -100,6 +100,33 @@
         (walk (car e) l?)
         (walk (cdr e) l?)))))
   (and (= count 1) (not under-lambda?)))
+
+;; Bounded CPS AST size check: #t as soon as `expr' has >= `limit' nodes.
+(define (cps-size-exceeds? expr limit)
+  (let ((n 0))
+    (let walk ((e expr))
+      (when (< n limit)
+        (set! n (+ n 1))
+        (match e
+          (($ app/k _ f args)
+           (walk f) (for-each walk args))
+          (($ lambda/k _ _ b)
+           (walk b))
+          (($ closure/k _ _ b)
+           (walk b))
+          (($ branch/k _ c t f)
+           (walk c) (walk t) (walk f))
+          (($ seq/k _ es)
+           (for-each walk es))
+          (($ assign/k _ _ val)
+           (walk val))
+          (($ collection/k _ _ _ _ vals)
+           (for-each walk vals))
+          ((? bind-special-form/k?)
+           (walk (bind-special-form/k-value e))
+           (walk (bind-special-form/k-body e)))
+          (else #f))))
+    (>= n limit)))
 
 ;; inside the body of a function (a frame of its own)
 (define in-function? (make-parameter #f))
@@ -574,6 +601,28 @@
             (parameterize ((current-def (id-name fname)))
               (rec-register! (current-def))
               (cc (cfs fbody (list fname) (list func)))))))
+         (($ letcont/k ($ bind-special-form/k _ jname (? lambda/k? jcont) body))
+          ;; 7. Multi-use join-point continuation: bind once as a shared local
+          ;;    closure instead of duplicating `jcont' into every branch arm
+          ;;    (prevents 2^k blowup across chained `let*'/`if'/`cond' forms).
+          (=> failed!)
+          (if (and (in-function?)
+                   (not (toplevel? (current-env)))
+                   (null? (current-branch-path))
+                   (= (length (lambda/k-args jcont)) 1)
+                   (not (kont-eq? (car (lambda/k-args jcont)) (cps-kont jcont)))
+                   (not (assoc-ref (cps-attr jcont) 'branch))
+                   (not (assoc-ref (cps-attr jcont) 'rest))
+                   (multi-ref? body jname)
+                   (cps-size-exceeds? jcont 10))
+              (begin
+                (cps-property-set! jcont 'closure-lifted #t)
+                (env-local-push! (current-env) jname)
+                (cc
+                 (make-seq/k
+                  (list kont name (acons 'keep-locals 1 attr))
+                  (list jcont body))))
+              (failed!)))
          (else
           (cc (cfs body (list jname) (list jcont)))))))
     (($ letval/k ($ bind-special-form/k ($ cps _ kont name attr) var value body))

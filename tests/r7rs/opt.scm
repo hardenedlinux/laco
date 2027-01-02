@@ -202,4 +202,25 @@
 (test #t (not (eq? 'a 'b)))
 (test #f (not (eq? 'a 'a)))
 
+;; ------------------------------------------------------------------
+;; 6. Join-point sharing: 12 chained let* over if (must stay O(N), not O(2^N))
+;; ------------------------------------------------------------------
+(define (join-chain-12 x)
+  (let* ((a (if (> x 0) 1 2))
+         (b (if (> x 1) 3 4))
+         (c (if (> x 2) 5 6))
+         (d (if (> x 3) 7 8))
+         (e (if (> x 4) 9 10))
+         (g (if (> x 5) 11 12))
+         (h (if (> x 6) 13 14))
+         (i (if (> x 7) 15 16))
+         (j (if (> x 8) 17 18))
+         (k (if (> x 9) 19 20))
+         (l (if (> x 10) 21 22))
+         (m (if (> x 11) 23 24)))
+    (+ a b c d e g h i j k l m)))
+(test 150 (join-chain-12 6))
+(test 144 (join-chain-12 12))
+(test 156 (join-chain-12 0))
+
 (test-end)
