@@ -28,11 +28,10 @@
    self
    send!
    recv!
-   yield!
-   watch-irq!
-   unwatch-irq!
-   on-irq!
-   off-irq!
+   irq-watch!
+   irq-unwatch!
+   irq-on!
+   irq-off!
    irq-rising
    irq-falling
    irq-both
@@ -72,13 +71,10 @@
           (actor-recv! -1)
           (actor-recv! (car rest))))
 
-    (define (yield!)
-      (actor-yield!))
-
-    (define (watch-irq! pin flags)
+    (define (irq-watch! pin flags)
       (actor-watch-irq! pin flags))
 
-    (define (unwatch-irq! pin)
+    (define (irq-unwatch! pin)
       (actor-watch-irq! pin 0))
 
     (define (irq-event-pin ev)
@@ -92,20 +88,20 @@
     ;;     with zero VM entry and zero heap allocation.
     ;;   Bottom-half (Scheme Actor): wakes immediately on hardware IRQ and
     ;;     calls (handler pin edge). Return #t to stay armed, #f to detach.
-    (define (on-irq! pin flags handler)
+    (define (irq-on! pin flags handler)
       (spawn
        (lambda ()
-         (watch-irq! pin flags)
+         (irq-watch! pin flags)
          (let loop ()
            (let ((ev (recv!)))
              (cond
               ((or (not ev) (eq? ev 'stop))
-               (unwatch-irq! pin))
+               (irq-unwatch! pin))
               ((handler (irq-event-pin ev) (irq-event-edge ev))
                (loop))
               (else
-               (unwatch-irq! pin))))))))
+               (irq-unwatch! pin))))))))
 
-    ;; Detach and stop a handler Actor created by on-irq!.
-    (define (off-irq! pid)
+    ;; Detach and stop a handler Actor created by irq-on!.
+    (define (irq-off! pid)
       (send! pid 'stop))))
