@@ -87,20 +87,18 @@
     ;;   Top-half (Zephyr ISR): pushes (pid, pin, edge) into bounded k_msgq
     ;;     with zero VM entry and zero heap allocation.
     ;;   Bottom-half (Scheme Actor): wakes immediately on hardware IRQ and
-    ;;     calls (handler pin edge). Return #t to stay armed, #f to detach.
+    ;;     calls (handler pin edge) in O(1) stack. Stop with (irq-off! pid).
     (define (irq-on! pin flags handler)
       (spawn
        (lambda ()
          (irq-watch! pin flags)
          (let loop ((_ 0))
-           (let ((ev (recv!)))
-             (cond
-              ((or (not ev) (eq? ev 'stop))
-               (irq-unwatch! pin))
-              ((handler (irq-event-pin ev) (irq-event-edge ev))
-               (loop 0))
-              (else
-               (irq-unwatch! pin))))))))
+           (let ((ev (actor-recv! -1)))
+             (if (or (not ev) (eq? ev 'stop))
+                 (irq-unwatch! pin)
+                 (begin
+                   (handler (irq-event-pin ev) (irq-event-edge ev))
+                   (loop 0))))))))
 
     ;; Detach and stop a handler Actor created by irq-on!.
     (define (irq-off! pid)
