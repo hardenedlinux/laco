@@ -1,5 +1,5 @@
 ;;  -*-  indent-tabs-mode:nil; coding: utf-8 -*-
-;;  Copyright (C) 2026
+;;  Copyright (C) 2026-2027
 ;;      "Mu Lei" known as "NalaGinrut" <mulei@gnu.org>
 ;;  Laco is free software: you can redistribute it and/or modify
 ;;  it under the terms of the GNU General Public License published
@@ -22,7 +22,8 @@
 (define-library (animula i2c)
   (laco-tier full)
   (export
-   ;; Alonzo I2C bus indices.
+   ;; Common I2C bus indices.
+   i2c1
    i2c2
    i2c3
    ;; High-level device helpers.
@@ -54,6 +55,7 @@
                 i2c-read-bytevector!
                 i2c-write-bytevector!))
   (begin
+    (define i2c1 1)
     (define i2c2 2)
     (define i2c3 3)
 
