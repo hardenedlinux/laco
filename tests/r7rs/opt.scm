@@ -152,4 +152,29 @@
 (test 5050 (sum-tail 100 0))
 (test 55   (fib 10))
 
+;; ------------------------------------------------------------------
+;; 4. Lambda Lifting / cfs-walk inside closure/k
+;; ------------------------------------------------------------------
+;; Regression test: when a branchless helper is inlined in non-tail position
+;; around a lifted callback that mutates a global, cfs-walk must descend into
+;; nested closure/k nodes so lifted letfun bindings are rewritten consistently.
+(define *ll-cb-count* 0)
+(define (ll-make-box v)
+  (let ((b (cons v #f)))
+    (if (pair? b) b (error "unreachable"))))
+(define (ll-apply-and-keep x proc)
+  (let ((r (proc x)))
+    (+ r 0)))
+(define (ll-call-with-box v proc)
+  (ll-apply-and-keep (ll-make-box v) proc))
+
+(define (run-ll-cb-test)
+  (ll-call-with-box 41
+    (lambda (b)
+      (set! *ll-cb-count* (+ *ll-cb-count* 1))
+      (+ (car b) 1)))
+  *ll-cb-count*)
+
+(test 1 (run-ll-cb-test))
+
 (test-end)
